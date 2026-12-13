@@ -89,6 +89,8 @@ A composite key of scope and subject digest identifies each counter. PostgreSQL 
 
 **Why.** Stores the accepted totals, delivery snapshot and checkout ownership. `customer_id` is optional for guests. New orders require a checkout session and an idempotency key unique within that session. The same key and request digest return the existing order. A changed request under that key returns a conflict. `stock_state` tracks held, consumed or released stock for the whole order. The launch flow reserves, releases and settles all lines together, so one order-level state covers all its lines. Use an order status for pending, paid, cancelled, expired or payment review. A capture that needs review remains visible as captured in payments even if the order cannot be fulfilled.
 
+Admin reads saved line items and payment state for its order list and fetches the delivery snapshot when staff expand an order. Staff can browse a customer's order history by public UUID. The storefront profile uses the signed-in customer session to read that customer's order history and omits staff and delivery fields from the history response.
+
 ### 10. `order_lines` (12 columns)
 
 **Columns.** `id`, `order_id`, `sku_id`, `sku_code`, `product_name`, `pack_label`, `quantity`, `unit_price_paise`, `unit_mrp_paise`, `discount_paise`, `tax_included_paise`, `tax_added_paise`.

@@ -3079,8 +3079,32 @@ body.has-sticky-buy .toast {
 .staff-metrics .summary-row { display: block; padding: 15px; border: 1px solid var(--line); border-radius: 8px; background: #f7f6ef; }
 .staff-metrics dt { color: var(--muted); }
 .staff-metrics dd { font: 600 2.3rem var(--font-display); margin: 4px 0 0; }
-.staff-order { border-bottom: 1px solid var(--line); }
-.staff-status { padding: 3px 10px; border-radius: 12px; background: #e8ecdf; color: #384632; }
+.staff-order, .staff-order-list > .staff-order-summary { border-bottom: 1px solid var(--line); }
+.staff-order-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(6rem, auto); align-items: center; gap: 1rem; padding: 1rem .5rem; overflow-wrap: anywhere; }
+summary.staff-order-summary { cursor: pointer; list-style: none; }
+summary.staff-order-summary::-webkit-details-marker { display: none; }
+summary.staff-order-summary:hover { background: #f5f3eb; }
+summary.staff-order-summary .staff-order-primary > strong::after { content: ' +'; font-weight: 400; color: var(--muted); }
+.staff-order[open] .staff-order-primary > strong::after { content: ' −'; }
+.staff-order-primary > span, .staff-order-summary small, .staff-customer-list small { display: block; color: var(--muted); }
+.staff-order-summary small { margin-top: .2rem; }
+.staff-status { justify-self: end; padding: 3px 10px; border-radius: 12px; background: #e8ecdf; color: #384632; }
+.staff-order-details, .staff-customer-profile { display: grid; gap: 1rem; padding: 1rem; border-radius: 6px; background: #f7f6ef; }
+.staff-order-details > button { justify-self: start; }
+.staff-record-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .8rem 1.2rem; margin: 0; }
+.staff-record-fields dt { color: var(--muted); font-size: .85rem; }
+.staff-record-fields dd { margin: .15rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.staff-order-lines, .staff-customer-list, .account-orders ul { list-style: none; padding: 0; margin: 0; }
+.staff-order-lines li, .staff-customer-list button { display: flex; justify-content: space-between; gap: .75rem; padding: .75rem 0; border-bottom: 1px solid var(--line); }
+.staff-order-lines p { margin: .2rem 0 0; color: var(--muted); }
+.staff-customer-list button { width: 100%; text-align: left; align-items: center; overflow-wrap: anywhere; }
+.staff-customer-list button:hover { background: #f5f3eb; }
+.staff-customer-profile { margin-top: 1rem; }
+.staff-customer-profile h2, .staff-customer-profile h3 { margin: 0; }
+.history-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .75rem; margin-top: 1rem; }
+.account-orders li { border-bottom: 1px solid var(--line); padding: .8rem 0; }
+.account-orders li > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .35rem .8rem; }
+.account-orders li p { margin: .3rem 0; }
 .staff-shell [role="status"]:empty, .staff-shell [role="alert"]:empty { display: none; }
 .staff-shell .summary-card > [role]:not(:empty) { margin-top: 16px; }
 .admin-login { max-width: 27rem; margin: clamp(16px,6vh,64px) auto; }
@@ -3095,6 +3119,8 @@ body.has-sticky-buy .toast {
   .staff-bar-inner, .staff-actions { gap: 9px; }
   .admin-row, .staff-metrics { grid-template-columns: minmax(0,1fr); }
   .staff-metrics .summary-row { display: flex; }
+  .staff-order-summary { grid-template-columns: minmax(0, 1fr) auto; gap: .4rem .65rem; }
+  .staff-order-summary .staff-status { grid-column: 1 / -1; justify-self: start; }
 }
 
 .staff-catalog-tools, .staff-draft-actions, .staff-preview { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }

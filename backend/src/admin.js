@@ -2,6 +2,8 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import { legacyOrders, read, save } from './commerce.js'
 import { catalogRows, editSku, publicProduct } from './catalog.js'
 import { RequestError } from './http.js'
+import { adminRecords } from './admin-records.js'
+import { orderHistory } from './orders/history.js'
 
 const sessions = new Map()
 const failures = new Map()
@@ -21,23 +23,14 @@ export async function admin(db, req, res, action) {
   const now = Date.now()
   for (const [key, session] of sessions) if (session.expiresAt <= now) sessions.delete(key)
   try {
-    if (req.method === 'GET' && action === 'panel') {
+    if (req.method === 'GET' && (action === 'panel' || action === 'customers' ||
+        action.startsWith('customers/') || action.startsWith('orders/'))) {
       if (!sessions.has(token)) return send(401,{error:'Sign in to continue.'})
-      const { rows } = await db.query(`
-        SELECT o.public_id AS reference, o.status, o.total_paise,
-          (SELECT p.payment_mode FROM payment_orders p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS payment_mode,
-          EXISTS (
-            SELECT 1 FROM payment_orders p JOIN payments pay ON pay.payment_order_id = p.id
-            WHERE p.order_id = o.id AND pay.review_reason IS NOT NULL
-          ) AS needs_review
-        FROM orders o ORDER BY o.created_at DESC, o.id DESC LIMIT 200
-      `)
+      if (action !== 'panel') return send(200, await adminRecords(db, req, action))
+      const orders = await orderHistory(db, { staff: true })
       return send(200, {
         products: (await catalogRows(db, { staff: true })).map(row => publicProduct(row, true)),
-        orders: [...rows.map(row => ({
-          reference: row.reference, status: row.status, paid: row.status === 'paid',
-          total: Number(row.total_paise) / 100, needsReview: row.needs_review, paymentMode: row.payment_mode,
-        })), ...legacyOrders()],
+        orders: [...orders.items, ...legacyOrders()],
         promotions: read('promotion-drafts') || [],
       })
     }

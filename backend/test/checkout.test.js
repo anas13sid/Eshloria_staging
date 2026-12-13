@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
+import { admin } from '../src/admin.js'
 import { newGuest, signIn } from '../src/auth/sessions.js'
 import { editSku } from '../src/catalog.js'
 import { initializeCatalog } from '../src/catalog-seed.js'
@@ -23,10 +24,16 @@ const sign = (key, value) => createHmac('sha256', key).update(value).digest('hex
 function call(handler, path, { cookie, data, raw, headers = {}, method = 'POST' } = {}) {
   const req = Readable.from(raw || data ? [Buffer.from(raw ?? JSON.stringify(data))] : [])
   req.method = method
+  req.url = path
   req.headers = { origin, 'content-type': 'application/json', cookie, ...headers }
-  const result = {}
+  req.socket = { remoteAddress: '127.0.0.1' }
+  const result = { headers: {} }
   const res = {
-    writeHead(status) { result.status = status },
+    setHeader(name, value) { result.headers[name] = value },
+    writeHead(status, headers) {
+      result.status = status
+      Object.assign(result.headers, headers)
+    },
     end(body) { result.data = JSON.parse(body) },
   }
   return handler(req, res, path).then(() => result)
@@ -360,6 +367,54 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
       }
       const { rows: [event] } = await db.query("SELECT state FROM payment_events WHERE provider_event_ref = 'event-capture-after-refund'")
       assert.equal(event.state, 'processed')
+    })
+
+    await liveTest.test('shows stored order details to staff and limits customer history to the signed-in buyer', async staffTest => {
+      const previous = { ADMIN_EMAIL: process.env.ADMIN_EMAIL, ADMIN_PASSWORD: process.env.ADMIN_PASSWORD }
+      Object.assign(process.env, { ADMIN_EMAIL: email, ADMIN_PASSWORD: 'admin-fixture-password' })
+      staffTest.after(() => {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key]
+          else process.env[key] = value
+        }
+      })
+      const staff = (req, res, path) => admin(db, req, res, path.slice('/api/admin/'.length))
+      const getStaff = (action, cookie) => call(staff, '/api/admin/' + action, { method: 'GET', cookie })
+      const orderPath = 'orders/' + liveOrder.receipt
+      assert.equal((await getStaff(orderPath, first)).status, 401)
+      assert.equal((await getStaff('customers')).status, 401)
+      const login = await call(staff, '/api/admin/login', {
+        data: { email, password: process.env.ADMIN_PASSWORD }, headers: { 'x-staff-request': '1' },
+      })
+      assert.equal(login.status, 200)
+      const staffCookie = login.headers['Set-Cookie'].split(';')[0]
+      const { data: panel } = await getStaff('panel', staffCookie)
+      const summary = panel.orders.find(order => order.reference === liveOrder.receipt)
+      assert.deepEqual(summary.items, [{ name: 'Lumevia', size: '60 ml', quantity: 1 }])
+      assert.equal(summary.customerName, 'Shopper')
+      assert.equal(summary.total, liveOrder.amount / 100)
+      assert.equal(summary.paid, true)
+      assert.equal(summary.address, undefined)
+      const { data: detail } = await getStaff(orderPath, staffCookie)
+      assert.equal(detail.address, delivery.address)
+      assert.equal(detail.phone, '+91' + delivery.phone)
+      assert.equal(detail.lines[0].unitPrice, summary.total)
+      assert.equal(detail.id, undefined)
+      const { data: directory } = await getStaff('customers', staffCookie)
+      const buyer = directory.items.find(customer => customer.email === 'first@example.com')
+      assert.equal(buyer.id, detail.customerId)
+      const { data: profile } = await getStaff('customers/' + buyer.id, staffCookie)
+      assert.equal(profile.customer.emailVerified, true)
+      assert.ok(profile.orders.items.some(order => order.reference === liveOrder.receipt))
+      assert.equal(profile.customer.password_hash, undefined)
+
+      const getHistory = cookie => call(live, '/api/orders', { method: 'GET', cookie })
+      assert.equal((await getHistory()).status, 401)
+      const customerOrder = (await getHistory(first)).data.items.find(order => order.reference === liveOrder.receipt)
+      assert.deepEqual(customerOrder.items, summary.items)
+      assert.equal(customerOrder.customerName, undefined)
+      assert.equal(customerOrder.paymentMode, undefined)
+      assert.ok(!(await getHistory(second)).data.items.some(order => order.reference === liveOrder.receipt))
     })
   })
 })

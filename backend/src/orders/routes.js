@@ -3,6 +3,7 @@ import { isUuid, jsonBody, rawBody, RequestError, sendError, sendJson } from '..
 import { isProviderOrder, isProviderPayment, validSignature } from '../payments/gateway.js'
 import { attachGatewayOrder, orderDetails, settlePayment } from '../payments/settle.js'
 import { prepareOrder, sessionRequired } from './createOrder.js'
+import { orderHistory, pageOffset } from './history.js'
 
 async function acceptWebhook(db, req, secret, paymentMode) {
   if (!secret) throw new RequestError(503, 'Razorpay webhook is not configured.')
@@ -63,6 +64,10 @@ export function createOrderHandler(db, {
 
       const session = await checkoutSession(db, req)
       if (!session) throw sessionRequired()
+      if (path === '/api/orders') {
+        if (req.method !== 'GET') throw new RequestError(405, 'Use GET.')
+        return sendJson(res, 200, await orderHistory(db, { customerId: session.customer_id, offset: pageOffset(req) }))
+      }
       if (path.startsWith('/api/orders/')) {
         if (req.method !== 'GET') throw new RequestError(405, 'Use GET.')
         const id = path.slice('/api/orders/'.length)

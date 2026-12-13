@@ -1,8 +1,8 @@
 import ProductDraft from './ProductDraft.jsx'
 import { useEffect, useState } from 'react'
 import { price } from '../store.jsx'
+import { AdminCustomers, AdminOrders } from './AdminRecords.jsx'
 
-const statuses = { pending: 'Pending', paid: 'Paid', expired: 'Expired', cancelled: 'Cancelled', payment_review: 'Payment review' }
 const sections = ['Overview','Catalog','Inventory','Orders','Users','Offers','Coupons']
 function AdminShell({ children, onLogout, busy }) {
   return <div className="staff-shell">
@@ -23,6 +23,7 @@ export default function Admin() {
   const [busy,setBusy] = useState(false)
   const [adding,setAdding] = useState(false)
   const [section,setSection] = useState('Overview')
+  const [selectedCustomer, setSelectedCustomer] = useState(null)
   const [search,setSearch] = useState('')
   const [message,setMessage] = useState('')
   async function request(action, data) {
@@ -31,6 +32,7 @@ export default function Admin() {
     } : {cache:'no-store'})
     if (response.status === 401) {
       setPanel(null)
+      setSelectedCustomer(null)
       setSection('Overview'); setAdding(false)
       if (action === 'panel') return null
     }
@@ -50,7 +52,7 @@ export default function Admin() {
     setMessage('')
     try {
       await request(action,data)
-      if (action === 'logout') { setPanel(null); setSection('Overview'); setAdding(false); setSearch('') }
+      if (action === 'logout') { setPanel(null); setSection('Overview'); setAdding(false); setSearch(''); setSelectedCustomer(null) }
       else setPanel(await request('panel'))
       if (!['login','logout'].includes(action)) setMessage('Changes saved.')
     } catch (error) { setMessage(error.message) }
@@ -59,6 +61,11 @@ export default function Admin() {
   function form(event) {
     event.preventDefault()
     return Object.fromEntries(new FormData(event.currentTarget))
+  }
+  function openCustomer(id) {
+    setSelectedCustomer(id)
+    setSection('Users')
+    setMessage('')
   }
   if (loading) return <AdminShell><main className="staff-content" role="status">Checking staff access…</main></AdminShell>
   if (!panel) return <AdminShell><main className="staff-content"><div className="admin-login summary-card">
@@ -71,7 +78,7 @@ export default function Admin() {
   const kind = section === 'Offers' ? 'Offer' : 'Coupon'
   return <AdminShell busy={busy} onLogout={()=>submit('logout',{})}><main className="staff-content">
     <div className="admin-layout"><nav aria-label="Admin sections">{sections.map(name=>
-      <button key={name} aria-current={section===name?'page':undefined} onClick={()=>{setAdding(false);setSection(name);setMessage('')}}>{name}</button>)}</nav>
+      <button key={name} aria-current={section===name?'page':undefined} onClick={()=>{setAdding(false);setSection(name);setMessage('');setSelectedCustomer(null)}}>{name}</button>)}</nav>
     <section className="summary-card" key={section}><h1>{section}</h1>
       {section==='Overview' && <dl className="staff-metrics">{[['Products',panel.products.length],['Sold out',panel.products.filter(p=>!p.inStock).length],['Paid orders',panel.orders.filter(o=>o.paid).length]].map(([label,value])=><div className="summary-row" key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
       {section==='Catalog' && (adding ? <ProductDraft onClose={()=>setAdding(false)} /> : <div className="staff-catalog-tools"><label className="field">Search products<input type="search" value={search} onChange={e=>setSearch(e.target.value)} /></label><button className="btn" onClick={()=>setAdding(true)}>Add product</button></div>)}
@@ -96,8 +103,8 @@ export default function Admin() {
           </div>}
           <button className="btn btn--outline" disabled={busy}>Save</button>
         </form>)}
-      {section==='Users' && <p>Customer accounts will appear here once the user directory is connected.</p>}
-      {section==='Orders' && (panel.orders.length ? panel.orders.map(o=><div className="summary-row staff-order" key={o.reference}><span>{o.reference}</span><strong>{price(o.total)}</strong><span className="staff-status">{o.history ? (o.paid ? 'Paid · Test history' : 'Unpaid · Test history') : statuses[o.status]}{o.paymentMode === 'test' ? ' · Test Mode' : ''}{o.needsReview && o.status !== 'payment_review' ? ' · Payment review' : ''}</span></div>) : <p>No orders yet.</p>)}
+      {section==='Users' && <AdminCustomers selected={selectedCustomer} openCustomer={openCustomer} />}
+      {section==='Orders' && <AdminOrders orders={panel.orders} openCustomer={openCustomer} />}
       {['Offers','Coupons'].includes(section) && <>
         <p>Drafts are saved for review. Checkout discounts are not active yet.</p>
         <form className="admin-row" onSubmit={e=>{const v=form(e);submit('promotions',{kind,name:v.name,percent:Number(v.percent)})}}>
