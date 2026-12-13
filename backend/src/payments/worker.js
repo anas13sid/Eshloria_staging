@@ -17,7 +17,9 @@ async function processEvent(db, gateway, event) {
     order = await attachGatewayOrder(db, order, gatewayOrder)
   }
   if (order.payment_mode !== gateway.mode) return
-  if (event.event_type === 'payment.captured' && payment.status !== 'captured') throw new Error('Capture not visible in Razorpay yet')
+  if (event.event_type === 'payment.captured' && !['captured', 'refunded'].includes(payment.status)) {
+    throw new Error('Capture not visible in Razorpay yet')
+  }
   await settlePayment(db, order, payment)
 }
 
@@ -75,7 +77,13 @@ async function reconcilePending(db, gateway) {
           if (saved?.id !== order.provider_order_ref || !['created', 'attempted', 'paid'].includes(saved.status)) {
             throw new Error('Invalid Razorpay order status')
           }
-          if (saved.status === 'paid') throw new Error('Captured payment not visible in the order payment list yet')
+          // Razorpay leaves the provider order paid after a full refund of its capture.
+          const refundedCapture = payments.some(payment => payment.status === 'refunded' &&
+            payment.captured === true && payment.amount === Number(order.total_paise) &&
+            payment.amount_refunded === payment.amount && payment.currency === order.currency)
+          if (saved.status === 'paid' && !refundedCapture) {
+            throw new Error('Captured payment not visible in the order payment list yet')
+          }
         }
         await expireOrder(db, order)
       }

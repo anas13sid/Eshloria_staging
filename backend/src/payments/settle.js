@@ -74,7 +74,8 @@ async function closeOrder(client, order, status, stockState) {
 export async function expireOrder(db, snapshot) {
   return transaction(db, async client => {
     const order = await lockOrder(client, snapshot.id)
-    if (order.status !== 'pending' || order.hold_active || order.provider_order_ref !== snapshot.provider_order_ref) return
+    if (order.status !== 'pending' || order.hold_active || order.payment_authorized ||
+        order.provider_order_ref !== snapshot.provider_order_ref) return
     await moveStock(client, await lockedInventory(client, order.id), 'release', true)
     await closeOrder(client, order, 'expired', 'released')
   })
@@ -83,7 +84,7 @@ export async function expireOrder(db, snapshot) {
 export async function settlePayment(db, snapshot, payment) {
   if (!isProviderPayment(payment?.id) || payment.order_id !== snapshot.provider_order_ref ||
       !Number.isSafeInteger(payment.amount) || payment.amount < 0 || !/^[A-Z]{3}$/.test(payment.currency ?? '') ||
-      !['created', 'authorized', 'failed', 'captured'].includes(payment.status)) {
+      !['created', 'authorized', 'failed', 'captured', 'refunded'].includes(payment.status)) {
     throw new Error('Invalid Razorpay payment details')
   }
 
@@ -96,7 +97,8 @@ export async function settlePayment(db, snapshot, payment) {
     if (existing && String(existing.payment_order_id) !== String(order.payment_order_id)) {
       throw new Error('Razorpay payment is already linked to a different order')
     }
-    if (existing?.status === 'captured' || (existing?.status === 'failed' && payment.status !== 'captured') ||
+    if (['captured', 'refunded'].includes(existing?.status) ||
+        (existing?.status === 'failed' && !['captured', 'refunded'].includes(payment.status)) ||
         (existing?.status === 'authorized' && payment.status === 'created')) return order
 
     let reviewReason = null
@@ -129,7 +131,8 @@ export async function settlePayment(db, snapshot, payment) {
       ON CONFLICT (provider_payment_ref) DO UPDATE SET
         status = EXCLUDED.status, amount_paise = EXCLUDED.amount_paise, currency = EXCLUDED.currency,
         review_reason = EXCLUDED.review_reason, captured_at = EXCLUDED.captured_at, updated_at = now()
-      WHERE payments.payment_order_id = EXCLUDED.payment_order_id AND payments.status <> 'captured' RETURNING id
+      WHERE payments.payment_order_id = EXCLUDED.payment_order_id
+        AND payments.status NOT IN ('captured', 'refunded') RETURNING id
     `, [order.payment_order_id, payment.id, payment.amount, payment.currency, payment.status, reviewReason])
     if (!stored.rows.length) throw new Error('Razorpay payment could not be attached to the order')
     if (payment.status === 'captured' && !reviewReason) {

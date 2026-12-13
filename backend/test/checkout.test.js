@@ -45,6 +45,9 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
   const paymentModeMigration = await readFile(new URL('../migrations/006_add_razorpay_payment_mode.sql', import.meta.url), 'utf8')
   await db.query(paymentModeMigration)
   await db.query(paymentModeMigration)
+  const refundMigration = await readFile(new URL('../migrations/007_allow_refunded_payment_attempts.sql', import.meta.url), 'utf8')
+  await db.query(refundMigration)
+  await db.query(refundMigration)
   const { rows: [historical] } = await db.query("DELETE FROM payment_events WHERE provider_event_ref = 'pre-migration-event' RETURNING payment_mode")
   assert.equal(historical.payment_mode, 'test')
   const seed = { email, products: [{ id: 1, name: 'Lumevia', price: 470, mrp: 500, size: '60 ml' }], legacyPrice: () => 40 }
@@ -263,7 +266,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
     assert.deepEqual(await inventory(), { on_hand: 0, reserved: 0 })
     assert.equal((await db.query("SELECT id FROM stock_movements WHERE kind = 'sale'")).rows.length, 2)
   })
-  await t.test('keeps Live Mode checkout, verification, webhooks and reconciliation separate', async () => {
+  await t.test('keeps Live Mode checkout, verification, webhooks and reconciliation separate', async liveTest => {
     await editSku(db, email, 'inventory', { skuId: sku.public_id, quantity: 2, inStock: true })
     const input = await quote()
     const testKey = randomUUID()
@@ -311,6 +314,53 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
     })
     const confirmation = sent.find(message => message.text.includes(liveOrder.receipt))
     assert.equal(confirmation?.subject, 'Your Eshloria order is confirmed')
+
+    await liveTest.test('releases expired stock after a refund without fulfilling the order', async () => {
+      await editSku(db, email, 'inventory', { skuId: sku.public_id, quantity: 3, inStock: true })
+      for (const captured of [false, true]) {
+        const { data: placed } = await call(live, '/api/payments/create', {
+          cookie: first, data: await quote(), headers: { 'idempotency-key': randomUUID() },
+        })
+        const payment = {
+          id: captured ? 'pay_RefundedCapture' : 'pay_RefundedAuthorization',
+          order_id: placed.orderId, amount: placed.amount, currency: 'INR', status: 'authorized',
+        }
+        providerPayments.set(payment.id, payment)
+        const verification = {
+          receipt: placed.receipt, paymentId: payment.id,
+          signature: sign(checkoutSecret, placed.orderId + '|' + payment.id),
+        }
+        assert.equal((await call(live, '/api/payments/verify', { cookie: first, data: verification })).data.status, 'pending')
+        const { rows: [authorized] } = await db.query('SELECT status FROM payments WHERE provider_payment_ref = $1', [payment.id])
+        assert.equal(authorized.status, 'authorized')
+
+        providerOrders.get(placed.orderId).status = captured ? 'paid' : 'attempted'
+        providerPayments.set(payment.id, { ...payment, status: 'refunded', captured, amount_refunded: payment.amount })
+        if (captured) {
+          const delayed = eventFor(payment)
+          assert.equal((await call(live, '/api/payments/webhook', {
+            raw: delayed, headers: {
+              'x-razorpay-event-id': 'event-capture-after-refund', 'x-razorpay-signature': sign(liveSecret, delayed),
+            },
+          })).status, 200)
+        }
+        await db.query("UPDATE orders SET created_at = now() - interval '2 hours', hold_expires_at = now() - interval '1 minute' WHERE public_id = $1", [placed.receipt])
+        await db.query("UPDATE payment_orders SET updated_at = now() - interval '1 minute' WHERE merchant_ref = $1", [placed.receipt])
+        await runPaymentWorker(db, liveGateway)
+        const { rows: [settled] } = await db.query(`
+          SELECT o.status, o.stock_state, p.status AS payment_status, e.id AS email_id
+          FROM orders o JOIN payment_orders po ON po.order_id = o.id
+          JOIN payments p ON p.payment_order_id = po.id LEFT JOIN email_outbox e ON e.order_id = o.id
+          WHERE o.public_id = $1
+        `, [placed.receipt])
+        assert.deepEqual(settled, { status: 'expired', stock_state: 'released', payment_status: 'refunded', email_id: null })
+        assert.deepEqual(await inventory(), { on_hand: 3, reserved: 1 })
+        providerPayments.set(payment.id, { ...payment, status: 'captured' })
+        assert.equal((await call(live, '/api/payments/verify', { cookie: first, data: verification })).data.status, 'expired')
+      }
+      const { rows: [event] } = await db.query("SELECT state FROM payment_events WHERE provider_event_ref = 'event-capture-after-refund'")
+      assert.equal(event.state, 'processed')
+    })
   })
 })
 

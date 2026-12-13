@@ -19,8 +19,13 @@ if (gateway) {
     await pool.query('SELECT payment_mode FROM payment_orders LIMIT 0')
     await pool.query('SELECT payment_mode FROM payment_events LIMIT 0')
     await pool.query('SELECT order_id FROM email_outbox LIMIT 0')
+    const { rowCount } = await pool.query(`
+      SELECT 1 FROM pg_constraint
+      WHERE conrelid = 'payments'::regclass AND conname = 'payments_status_with_refunded_check'
+    `)
+    if (!rowCount) throw new Error('Missing payment refund status constraint')
   } catch (error) {
-    console.error('Payment database check failed. Verify the database connection and migrations 003–006.', error.code || error.name)
+    console.error('Payment database check failed. Verify the database connection and migrations 003–007.', error.code || error.name)
     await pool.end()
     process.exit(1)
   }
