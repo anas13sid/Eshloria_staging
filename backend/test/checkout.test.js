@@ -7,7 +7,7 @@ import { newGuest, signIn } from '../src/auth/sessions.js'
 import { editSku } from '../src/catalog.js'
 import { initializeCatalog } from '../src/catalog-seed.js'
 import { createOrderHandler } from '../src/orders/routes.js'
-import { testGateway, validSignature } from '../src/payments/gateway.js'
+import { razorpayGateway, validSignature } from '../src/payments/gateway.js'
 import { runPaymentWorker } from '../src/payments/worker.js'
 import { buildQuote } from '../src/quote.js'
 import { runOrderEmailWorker } from '../src/email/worker.js'
@@ -38,6 +38,15 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
   const outboxMigration = await readFile(new URL('../migrations/005_add_order_confirmation_outbox.sql', import.meta.url), 'utf8')
   await db.query(outboxMigration)
   await db.query(outboxMigration)
+  await db.query(`
+    INSERT INTO payment_events (provider_event_ref, event_type, event_data)
+    VALUES ('pre-migration-event', 'payment.failed', '{}')
+  `)
+  const paymentModeMigration = await readFile(new URL('../migrations/006_add_razorpay_payment_mode.sql', import.meta.url), 'utf8')
+  await db.query(paymentModeMigration)
+  await db.query(paymentModeMigration)
+  const { rows: [historical] } = await db.query("DELETE FROM payment_events WHERE provider_event_ref = 'pre-migration-event' RETURNING payment_mode")
+  assert.equal(historical.payment_mode, 'test')
   const seed = { email, products: [{ id: 1, name: 'Lumevia', price: 470, mrp: 500, size: '60 ml' }], legacyPrice: () => 40 }
   await initializeCatalog(db, seed)
   const { rows: [sku] } = await db.query('SELECT * FROM skus WHERE code = $1', ['LEGACY-1'])
@@ -66,6 +75,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
   let uncertain = false
   let creates = 0
   const gateway = {
+    mode: 'test',
     key: 'rzp_test_fixture',
     verifyCheckout: (id, payment, signature) => validSignature(checkoutSecret, id + '|' + payment, signature),
     async createOrder(order) {
@@ -177,6 +187,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
     assert.equal(messages[0].messageId, messages[1].messageId)
     assert.equal(messages[1].to, queued[0].recipient_email)
     assert.match(messages[1].html, /Thank you for your order/)
+    assert.match(messages[1].subject, /^\[Test Mode\]/)
     assert.match(messages[1].text, /Total paid: ₹41.00/)
     assert.match(messages[1].text, new RegExp(receipt))
     assert.equal((await db.query('SELECT status FROM email_outbox')).rows[0].status, 'sent')
@@ -252,16 +263,69 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
     assert.deepEqual(await inventory(), { on_hand: 0, reserved: 0 })
     assert.equal((await db.query("SELECT id FROM stock_movements WHERE kind = 'sale'")).rows.length, 2)
   })
+  await t.test('keeps Live Mode checkout, verification, webhooks and reconciliation separate', async () => {
+    await editSku(db, email, 'inventory', { skuId: sku.public_id, quantity: 2, inStock: true })
+    const input = await quote()
+    const testKey = randomUUID()
+    const { data: testOrder } = await create(first, input, testKey)
+    const testPayment = { id: 'pay_PendingTest', order_id: testOrder.orderId, currency: 'INR', amount: testOrder.amount, status: 'captured' }
+    providerPayments.set(testPayment.id, testPayment)
+    assert.equal((await webhook(eventFor(testPayment), 'event-test-cutover')).status, 200)
+    await db.query("UPDATE payment_orders SET updated_at = now() - interval '1 minute' WHERE merchant_ref = $1", [testOrder.receipt])
+
+    const liveSecret = 'fixture-live-webhook-secret'
+    const liveGateway = { ...gateway, mode: 'live', key: 'rzp_live_fixture' }
+    const live = createOrderHandler(db, { gateway: liveGateway, webhookSecret: liveSecret, origin })
+    const liveCreate = key => call(live, '/api/payments/create', { cookie: first, data: input, headers: { 'idempotency-key': key } })
+    assert.equal((await liveCreate(testKey)).data.code, 'IDEMPOTENCY_CONFLICT')
+    const otherMode = await call(live, '/api/orders/' + testOrder.receipt, { cookie: first, method: 'GET' })
+    assert.equal(otherMode.data.orderId, undefined)
+    assert.equal(otherMode.data.paymentModeChanged, true)
+    assert.equal((await call(live, '/api/payments/verify', {
+      cookie: first, data: { receipt: testOrder.receipt, paymentId: testPayment.id },
+    })).status, 409)
+
+    const { data: liveOrder } = await liveCreate(randomUUID())
+    assert.equal(liveOrder.key, 'rzp_live_fixture')
+    const livePayment = { ...testPayment, id: 'pay_LiveCapture', order_id: liveOrder.orderId }
+    providerPayments.set(livePayment.id, livePayment)
+    const raw = eventFor(livePayment)
+    const liveWebhook = signature => call(live, '/api/payments/webhook', {
+      raw, headers: { 'x-razorpay-event-id': 'event-live-cutover', 'x-razorpay-signature': signature },
+    })
+    assert.equal((await liveWebhook(sign(secret, raw))).status, 401)
+    assert.equal((await liveWebhook(sign(liveSecret, raw))).status, 200)
+    await runPaymentWorker(db, liveGateway)
+    const { rows } = await db.query(`
+      SELECT p.payment_mode, o.status FROM payment_orders p JOIN orders o ON o.id = p.order_id
+      WHERE o.public_id IN ($1, $2) ORDER BY p.payment_mode
+    `, [liveOrder.receipt, testOrder.receipt])
+    assert.deepEqual(rows, [{ payment_mode: 'live', status: 'paid' }, { payment_mode: 'test', status: 'pending' }])
+    const { rows: [testEvent] } = await db.query("SELECT state, attempt_count FROM payment_events WHERE provider_event_ref = 'event-test-cutover'")
+    assert.deepEqual(testEvent, { state: 'pending', attempt_count: 0 })
+    assert.deepEqual(await inventory(), { on_hand: 1, reserved: 1 })
+    const sent = []
+    await runOrderEmailWorker(db, async message => {
+      sent.push(message)
+      return { accepted: [message.to] }
+    })
+    const confirmation = sent.find(message => message.text.includes(liveOrder.receipt))
+    assert.equal(confirmation?.subject, 'Your Eshloria order is confirmed')
+  })
 })
 
-test('Razorpay client is restricted to Test Mode and sends the saved amount and receipt', async () => {
-  assert.equal(testGateway({ key: 'rzp_live_fixture', secret }), null)
-  const gateway = testGateway({
-    key: 'rzp_test_fixture',
-    secret,
+test('Razorpay requires an explicit matching Live Mode configuration and sends the saved amount and receipt', async () => {
+  const live = { mode: 'live', key: 'rzp_live_fixture', secret, webhookSecret: 'separate', origin: 'https://eshloria.example' }
+  assert.throws(() => razorpayGateway({ mode: 'test', key: live.key, secret }), /credentials must match/)
+  assert.throws(() => razorpayGateway({ ...live, key: 'rzp_test_fixture' }), /credentials must match/)
+  assert.throws(() => razorpayGateway({ ...live, webhookSecret: secret }), /separate/)
+  assert.throws(() => razorpayGateway({ ...live, origin: 'https://eshloria.example/' }), /exact HTTPS/)
+  const gateway = razorpayGateway({
+    ...live,
     fetcher: async (url, options) => {
       assert.equal(url, 'https://api.razorpay.com/v1/orders')
       assert.equal(options.method, 'POST')
+      assert.equal(options.headers.Authorization, 'Basic ' + Buffer.from(live.key + ':' + secret).toString('base64'))
       assert.deepEqual(JSON.parse(options.body), { receipt: 'receipt-uuid', amount: 4000, currency: 'INR' })
       return { ok: true, json: async () => ({ id: 'order_Fixture' }) }
     },

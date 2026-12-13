@@ -12,10 +12,11 @@ async function processEvent(db, gateway, event) {
     const gatewayOrder = await gateway.getOrder(payment.order_id)
     if (gatewayOrder.id !== payment.order_id || typeof gatewayOrder.receipt !== 'string') throw new Error('Invalid Razorpay order lookup')
     order = await orderDetails(db, 'receipt', gatewayOrder.receipt)
-    // The same Razorpay account can still deliver events for legacy test receipts.
-    if (!order) return
+    // The Razorpay account can receive events for orders placed outside this checkout.
+    if (!order || order.payment_mode !== gateway.mode) return
     order = await attachGatewayOrder(db, order, gatewayOrder)
   }
+  if (order.payment_mode !== gateway.mode) return
   if (event.event_type === 'payment.captured' && payment.status !== 'captured') throw new Error('Capture not visible in Razorpay yet')
   await settlePayment(db, order, payment)
 }
@@ -24,14 +25,14 @@ async function processInbox(db, gateway) {
   const lease = randomUUID()
   const { rows: events } = await db.query(`
     WITH candidates AS (
-      SELECT id FROM payment_events WHERE state = 'pending' AND next_attempt_at <= now()
+      SELECT id FROM payment_events WHERE payment_mode = $2 AND state = 'pending' AND next_attempt_at <= now()
         AND (lease_until IS NULL OR lease_until <= now())
       ORDER BY next_attempt_at, id LIMIT 8 FOR UPDATE SKIP LOCKED
     )
     UPDATE payment_events e SET lease_token = $1, lease_until = now() + interval '15 minutes', attempt_count = attempt_count + 1
     FROM candidates WHERE e.id = candidates.id
     RETURNING e.id, e.event_type, e.provider_order_ref, e.provider_payment_ref, e.attempt_count
-  `, [lease])
+  `, [lease, gateway.mode])
   for (const event of events) {
     try {
       await processEvent(db, gateway, event)
@@ -54,9 +55,9 @@ async function processInbox(db, gateway) {
 async function reconcilePending(db, gateway) {
   const { rows } = await db.query(`
     SELECT o.id FROM orders o JOIN payment_orders p ON p.order_id = o.id
-    WHERE o.status = 'pending' AND p.updated_at < now() - interval '30 seconds'
+    WHERE o.status = 'pending' AND p.payment_mode = $1 AND p.updated_at < now() - interval '30 seconds'
     ORDER BY p.updated_at, o.id LIMIT 10
-  `)
+  `, [gateway.mode])
   for (const { id } of rows) {
     try {
       let order = await orderDetails(db, 'id', id)

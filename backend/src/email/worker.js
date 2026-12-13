@@ -19,8 +19,9 @@ async function claim(db) {
 
 async function buildMessage(db, job) {
   const { rows: [order] } = await db.query(`
-    SELECT public_id, paid_at, total_paise, shipping_paise, recipient_name
-    FROM orders WHERE id = $1 AND status = 'paid'
+    SELECT o.public_id, o.paid_at, o.total_paise, o.shipping_paise, o.recipient_name,
+      (SELECT p.payment_mode FROM payment_orders p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS payment_mode
+    FROM orders o WHERE o.id = $1 AND o.status = 'paid'
   `, [job.order_id])
   if (!order) throw new Error('Confirmation requires a paid order')
   const { rows: lines } = await db.query(`

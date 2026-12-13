@@ -4,7 +4,7 @@ import { isProviderOrder, isProviderPayment, validSignature } from '../payments/
 import { attachGatewayOrder, orderDetails, settlePayment } from '../payments/settle.js'
 import { prepareOrder, sessionRequired } from './createOrder.js'
 
-async function acceptWebhook(db, req, secret) {
+async function acceptWebhook(db, req, secret, paymentMode) {
   if (!secret) throw new RequestError(503, 'Razorpay webhook is not configured.')
   const raw = await rawBody(req, 128 * 1024)
   if (!validSignature(secret, raw, req.headers['x-razorpay-signature'])) {
@@ -24,19 +24,24 @@ async function acceptWebhook(db, req, secret) {
     throw new RequestError(400, 'Invalid webhook payment references.')
   }
   await db.query(`
-    INSERT INTO payment_events(provider_event_ref, event_type, provider_order_ref, provider_payment_ref, event_data)
-    VALUES ($1, $2, $3, $4, $5) ON CONFLICT (provider, provider_event_ref) DO NOTHING
-  `, [ref, payload.event, payment.order_id, payment.id, { status: ['created', 'authorized', 'failed', 'captured'].includes(payment.status) ? payment.status : null }])
+    INSERT INTO payment_events(provider_event_ref, event_type, provider_order_ref, provider_payment_ref, payment_mode, event_data)
+    VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (provider, provider_event_ref) DO NOTHING
+  `, [ref, payload.event, payment.order_id, payment.id, paymentMode,
+    { status: ['created', 'authorized', 'failed', 'captured'].includes(payment.status) ? payment.status : null }])
 }
 
 function replyWithOrder(res, order, gateway, summary) {
-  const canPay = order.status === 'pending' && order.hold_active && order.gateway_state === 'open' && !order.payment_authorized && order.provider_order_ref && gateway
+  const paymentModeChanged = order.status === 'pending' && gateway && order.payment_mode !== gateway.mode
+  const canPay = gateway && order.payment_mode === gateway.mode &&
+    order.status === 'pending' && order.hold_active && order.gateway_state === 'open' &&
+    !order.payment_authorized && order.provider_order_ref
   return sendJson(res, order.status === 'pending' && !canPay ? 202 : 200, {
     receipt: order.public_id,
     status: order.status,
     paid: order.status === 'paid',
     amount: Number(order.total_paise),
     holdExpiresAt: order.hold_expires_at,
+    ...(paymentModeChanged ? { paymentModeChanged: true } : {}),
     ...(canPay ? { orderId: order.provider_order_ref, key: gateway.key } : {}),
     ...summary,
   })
@@ -51,7 +56,8 @@ export function createOrderHandler(db, {
     try {
       if (path === '/api/payments/webhook') {
         if (req.method !== 'POST') throw new RequestError(405, 'Use POST.')
-        await acceptWebhook(db, req, webhookSecret)
+        if (!gateway) throw new RequestError(503, 'Online payments are temporarily unavailable.')
+        await acceptWebhook(db, req, webhookSecret, gateway.mode)
         return sendJson(res, 200, { ok: true })
       }
 
@@ -83,11 +89,11 @@ export function createOrderHandler(db, {
 
       if (req.method !== 'POST') throw new RequestError(405, 'Use POST.')
       if (!origin || req.headers.origin !== origin) throw new RequestError(403, 'Request origin is not allowed.')
-      if (!gateway) throw new RequestError(503, 'Razorpay Test Mode credentials are required.')
+      if (!gateway) throw new RequestError(503, 'Online payments are temporarily unavailable.')
       const input = await jsonBody(req)
 
       if (path === '/api/payments/create') {
-        const { order, fresh } = await prepareOrder(db, req, input)
+        const { order, fresh } = await prepareOrder(db, req, input, gateway.mode)
         if (!fresh) return replyWithOrder(res, await orderDetails(db, 'id', order.id), gateway)
         try {
           const saved = await attachGatewayOrder(db, order, await gateway.createOrder(order))
@@ -107,6 +113,7 @@ export function createOrderHandler(db, {
       }
       const order = await orderDetails(db, 'publicId', input.receipt, session.customer_id)
       if (!order) throw new RequestError(404, 'Order not found.')
+      if (order.payment_mode !== gateway.mode) throw new RequestError(409, 'This order uses a different payment mode.')
       if (input.razorpayOrderId !== undefined &&
           (!isProviderOrder(input.razorpayOrderId) || input.razorpayOrderId !== order.provider_order_ref)) {
         throw new RequestError(400, 'The Razorpay order ID does not match this order.')

@@ -9,8 +9,28 @@ export function validSignature(secret, message, signature) {
 export const isProviderOrder = id => typeof id === 'string' && /^order_[a-zA-Z0-9]+$/.test(id)
 export const isProviderPayment = id => typeof id === 'string' && /^pay_[a-zA-Z0-9]+$/.test(id)
 
-export function testGateway({ key = process.env.RAZORPAY_KEY_ID, secret = process.env.RAZORPAY_KEY_SECRET, fetcher = fetch } = {}) {
-  if (!key?.startsWith('rzp_test_') || !secret) return null
+export function razorpayGateway({
+  mode = process.env.RAZORPAY_MODE ?? 'test',
+  key = process.env.RAZORPAY_KEY_ID,
+  secret = process.env.RAZORPAY_KEY_SECRET,
+  webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET,
+  origin = process.env.AUTH_ORIGIN,
+  fetcher = fetch,
+} = {}) {
+  if (!['test', 'live'].includes(mode)) throw new Error('RAZORPAY_MODE must be test or live')
+  if (mode === 'test' && !key && !secret) return null
+  const keyPrefix = `rzp_${mode}_`
+  if (!key?.startsWith(keyPrefix) || key === keyPrefix || /\s/.test(key) || !secret?.trim()) {
+    throw new Error('Razorpay API credentials must match RAZORPAY_MODE')
+  }
+  if (mode === 'live') {
+    if (!webhookSecret?.trim() || webhookSecret === secret) {
+      throw new Error('Live Mode requires a separate Razorpay webhook secret')
+    }
+    if (!origin?.startsWith('https://') || !URL.canParse(origin) || new URL(origin).origin !== origin) {
+      throw new Error('Live Mode requires an exact HTTPS AUTH_ORIGIN')
+    }
+  }
   const headers = { Authorization: 'Basic ' + Buffer.from(key + ':' + secret).toString('base64'), 'Content-Type': 'application/json' }
   async function request(path, body) {
     const response = await fetcher('https://api.razorpay.com/v1' + path, {
@@ -22,6 +42,7 @@ export function testGateway({ key = process.env.RAZORPAY_KEY_ID, secret = proces
   }
 
   return {
+    mode,
     key,
     verifyCheckout: (orderId, paymentId, signature) => validSignature(secret, orderId + '|' + paymentId, signature),
     createOrder: order => request('/orders', { receipt: order.merchant_ref, amount: Number(order.total_paise), currency: order.currency }),

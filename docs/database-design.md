@@ -97,11 +97,13 @@ A composite key of scope and subject digest identifies each counter. PostgreSQL 
 
 ## 5. Payments
 
-### 11. `payment_orders` (10 columns)
+### 11. `payment_orders` (11 columns)
 
-**Columns.** `id`, `order_id`, `provider`, `provider_order_ref`, `merchant_ref`, `expected_paise`, `currency`, `state`, `created_at`, `updated_at`.
+**Columns.** `id`, `order_id`, `provider`, `provider_order_ref`, `merchant_ref`, `expected_paise`, `currency`, `state`, `created_at`, `updated_at`, `payment_mode`.
 
 **Why.** Tracks creation of the Razorpay order and ties it to the saved checkout total. Save a unique merchant reference before the gateway call. Uniquely constrain provider order references when present. Allow one active gateway order per local order. Reopen the existing usable gateway order on retry. Reconcile an uncertain creation result before creating a replacement.
+
+The backend records the configured payment mode before creating a Razorpay order. Customer checkout and payment reconciliation use that mode. Admin identifies test orders so staff can distinguish them during fulfillment.
 
 ### 12. `payments` (11 columns)
 
@@ -109,11 +111,13 @@ A composite key of scope and subject digest identifies each counter. PostgreSQL 
 
 **Why.** One Razorpay order can have several attempts. Store each gateway payment reference uniquely and retain failed and captured attempts for reconciliation. Expose the payment UUID if the app needs to identify the payment record. Keep provider references available for authorized receipts and support. A second distinct capture is recorded and flagged for review while the original fulfillment and invoice remain intact.
 
-### 13. `payment_events` (15 columns)
+### 13. `payment_events` (16 columns)
 
-**Columns.** `id`, `provider`, `provider_event_ref`, `event_type`, `provider_order_ref`, `provider_payment_ref`, `event_data`, `state`, `received_at`, `processed_at`, `attempt_count`, `next_attempt_at`, `lease_until`, `lease_token`, `last_error_code`.
+**Columns.** `id`, `provider`, `provider_event_ref`, `event_type`, `provider_order_ref`, `provider_payment_ref`, `event_data`, `state`, `received_at`, `processed_at`, `attempt_count`, `next_attempt_at`, `lease_until`, `lease_token`, `last_error_code`, `payment_mode`.
 
 **Why.** A durable webhook inbox can recover after a restart. Verify signatures over the original request bytes, persist only the fields needed for processing, and acknowledge after commit. Deduplicate by provider and event reference. A worker retries failures, and settlement handles duplicate and out-of-order events. Use a bounded lease and check the lease token before recording a processing result. [Razorpay webhook validation and duplicate handling](https://razorpay.com/docs/webhooks/validate-test/).
+
+The webhook handler records the active mode after validating its signing secret. The worker claims events and reconciles pending orders for that mode only. Migration 006 marks earlier payment records as Test Mode.
 
 ## 6. Invoices and email
 
@@ -155,13 +159,23 @@ Run `npm run test:auth -w backend` for an isolated database and test mail transp
 
 ### Razorpay Test Mode cutover
 
-1. Confirm migrations 003 and 004 are applied to the database configured in `backend/.env`.
+1. Confirm migrations 003–006 are applied to the database configured in `backend/.env`.
 2. Run `npm run db:commerce:init -w backend`. This creates the configured local admin's manager membership, seeds uncopied catalog records, and carries over the legacy price on an untouched catalog seed. Running it again preserves PostgreSQL edits.
 3. Restart the backend. In **Admin → Inventory**, enter the physical stock count and enable sales for LUMEVIA. The init command leaves new stock at zero so checkout cannot sell unconfirmed inventory.
 4. Keep the Test Mode Razorpay credentials in `backend/.env`. In the Razorpay Test Mode Dashboard, register the reachable HTTPS endpoint `/api/payments/webhook` for `payment.captured` and `payment.failed`. Set `RAZORPAY_WEBHOOK_SECRET` to the same webhook signing secret and restart the backend. [Razorpay webhook setup](https://razorpay.com/docs/webhooks/setup-edit-payments/)
 5. Run `npm run test:commerce -w backend` and `npm run test:auth -w backend`. Set `AUTH_TEST_DATABASE_URL` to a dedicated PostgreSQL database to test without the embedded single-connection database. Complete a new Razorpay test payment and match its receipt in `orders`, `order_lines`, `payment_orders`, `payments`, `payment_events`, and `stock_movements`. Repeat with the storefront tab closed before browser verification.
 
 An uncertain provider order stays pending and is looked up by its receipt. The worker releases expired stock only after checking Razorpay. Captures that cannot be fulfilled are recorded for review in Admin → Orders. For an exhausted webhook event, verify the Razorpay references and the recorded error, resolve the cause, then set that event's state to `pending`, `attempt_count` to zero and `next_attempt_at` to the current time. Reprocessing is safe because capture and stock changes are idempotent.
+
+### Razorpay Live Mode cutover
+
+1. Use a separate production database if the existing database contains only test data. If retaining data from the existing database, stop new test sales and let the Test Mode worker resolve pending orders, stock holds, and webhook retries before switching. Reconcile physical stock against Admin → Inventory before enabling live sales.
+2. From the updated checkout on the VPS, apply any missing migrations through 005, then run `npm run db:migrate:payment-mode -w backend`. Keep the storefront closed to public checkout while validating the release.
+3. In the Razorpay Dashboard, verify the storefront has been approved, get the Live Mode API keys, and enable automatic capture. In Live Mode, register `https://eshloria.com/api/payments/webhook` for `payment.captured` and `payment.failed` with a separate random secret. Use the canonical storefront hostname. [Razorpay API keys](https://razorpay.com/docs/payments/dashboard/account-settings/api-keys) · [Capture settings](https://razorpay.com/docs/payments/payments/capture-settings/) · [Webhook setup](https://razorpay.com/docs/webhooks/setup-edit-payments/)
+4. Set `RAZORPAY_MODE=live`, `RAZORPAY_KEY_ID` to the Live Mode key ID, `RAZORPAY_KEY_SECRET` to its secret, and `RAZORPAY_WEBHOOK_SECRET` to the Live Mode webhook secret in the private `backend/.env`. Set `AUTH_ORIGIN` and `ORDER_EMAIL_STOREFRONT_URL` to the exact HTTPS storefront origin. Deploy the frontend build and restart the backend. Live Mode listens on `127.0.0.1` by default for the local reverse proxy.
+5. Make one authorized purchase while public checkout is still closed. Confirm the Razorpay payment is captured, its webhook delivery succeeded, the order is paid in Admin, stock fell once, and the confirmation email arrived. Open public checkout after those checks pass.
+
+If checkout needs to be paused after accepting live payments, disable sales in Admin → Inventory and keep the Live Mode backend and webhook online to reconcile pending payments. Review unsettled payments in Razorpay before changing modes or rolling back payment code.
 
 ### Order confirmation email
 

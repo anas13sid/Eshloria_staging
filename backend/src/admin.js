@@ -25,6 +25,7 @@ export async function admin(db, req, res, action) {
       if (!sessions.has(token)) return send(401,{error:'Sign in to continue.'})
       const { rows } = await db.query(`
         SELECT o.public_id AS reference, o.status, o.total_paise,
+          (SELECT p.payment_mode FROM payment_orders p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS payment_mode,
           EXISTS (
             SELECT 1 FROM payment_orders p JOIN payments pay ON pay.payment_order_id = p.id
             WHERE p.order_id = o.id AND pay.review_reason IS NOT NULL
@@ -35,7 +36,7 @@ export async function admin(db, req, res, action) {
         products: (await catalogRows(db, { staff: true })).map(row => publicProduct(row, true)),
         orders: [...rows.map(row => ({
           reference: row.reference, status: row.status, paid: row.status === 'paid',
-          total: Number(row.total_paise) / 100, needsReview: row.needs_review,
+          total: Number(row.total_paise) / 100, needsReview: row.needs_review, paymentMode: row.payment_mode,
         })), ...legacyOrders()],
         promotions: read('promotion-drafts') || [],
       })

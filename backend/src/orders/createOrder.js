@@ -19,7 +19,7 @@ function deliveryDetails(customer) {
   return { name: name.trim(), address: address.trim(), phone: '+91' + phone, pincode }
 }
 
-export async function prepareOrder(db, req, input) {
+export async function prepareOrder(db, req, input, paymentMode) {
   const key = req.headers['idempotency-key']
   if (!isUuid(key) || typeof input.quoteKey !== 'string' || !/^[a-f0-9]{64}$/.test(input.quoteKey) ||
       !Number.isSafeInteger(input.totalPaise)) {
@@ -36,11 +36,14 @@ export async function prepareOrder(db, req, input) {
     const session = await checkoutSession(client, req, { lock: true })
     if (!session) throw sessionRequired()
     const { rows: [existing] } = await client.query(`
-      SELECT o.*, p.provider_order_ref, p.state AS gateway_state, p.merchant_ref
+      SELECT o.*, p.provider_order_ref, p.state AS gateway_state, p.merchant_ref, p.payment_mode
       FROM orders o JOIN payment_orders p ON p.order_id = o.id
       WHERE o.checkout_session_id = $1 AND o.idempotency_key = $2
     `, [session.session_id, key])
     if (existing) {
+      if (existing.payment_mode !== paymentMode) {
+        throw new RequestError(409, 'Payment mode changed. Start a new checkout.', { code: 'IDEMPOTENCY_CONFLICT' })
+      }
       if (!Buffer.from(existing.request_digest).equals(fingerprint)) {
         throw new RequestError(409, 'This payment request was already used for different checkout details.', { code: 'IDEMPOTENCY_CONFLICT' })
       }
@@ -78,8 +81,8 @@ export async function prepareOrder(db, req, input) {
       `, [row.sku_id, snapshot.id, qty, 'reserve:' + snapshot.id])
     }
     await client.query(`
-      INSERT INTO payment_orders(order_id, merchant_ref, expected_paise, currency) VALUES ($1, $2, $3, $4)
-    `, [order.id, reference, order.total_paise, order.currency])
+      INSERT INTO payment_orders(order_id, merchant_ref, expected_paise, currency, payment_mode) VALUES ($1, $2, $3, $4, $5)
+    `, [order.id, reference, order.total_paise, order.currency, paymentMode])
     return { order: { ...order, merchant_ref: reference, gateway_state: 'creating' }, fresh: true }
   })
 }

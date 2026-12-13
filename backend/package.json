@@ -6,6 +6,7 @@
     "start": "node --env-file-if-exists=.env src/server.js",
     "db:migrate:auth": "node --env-file-if-exists=.env scripts/migrate-auth.js",
     "db:migrate:order-email": "node --env-file-if-exists=.env scripts/migrate-order-email.js",
+    "db:migrate:payment-mode": "node --env-file-if-exists=.env scripts/migrate-payment-mode.js",
     "test:auth": "node --test test/auth.test.js",
     "test:commerce": "node --test test/checkout.test.js",
     "db:commerce:init": "node --env-file-if-exists=.env scripts/init-commerce.js"

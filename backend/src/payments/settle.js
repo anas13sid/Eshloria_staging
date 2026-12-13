@@ -5,7 +5,7 @@ export async function orderDetails(db, match, value, customerId = null) {
   const fields = { id: 'o.id', publicId: 'o.public_id', providerId: 'p.provider_order_ref', receipt: 'p.merchant_ref' }
   const { rows: [order] } = await db.query(`
     SELECT o.*, p.id AS payment_order_id, p.provider_order_ref, p.state AS gateway_state,
-      p.merchant_ref, o.hold_expires_at > now() AS hold_active,
+      p.merchant_ref, p.payment_mode, o.hold_expires_at > now() AS hold_active,
       EXISTS (SELECT 1 FROM payments pay WHERE pay.payment_order_id = p.id AND pay.status = 'authorized') AS payment_authorized
     FROM orders o JOIN payment_orders p ON p.order_id = o.id
     WHERE ${fields[match]} = $1 AND ($2::bigint IS NULL OR o.customer_id = $2)

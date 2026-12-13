@@ -82,7 +82,7 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
   const lock = useRef(false)
   const paymentAttempt = useRef(null)
   const orderReference = order?.receipt ?? resumeOrder
-  const isPending = orderReference && (!order || order.status === 'pending')
+  const isPending = orderReference && (!order || (order.status === 'pending' && !order.paymentModeChanged))
   const expiredHandler = useRef(onSessionExpired)
   expiredHandler.current = onSessionExpired
 
@@ -234,12 +234,13 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
   return <section id="checkout" className="checkout-section">
     <h2 id="delivery-heading" tabIndex={-1}>{orderReference ? 'Payment status' : 'Delivery and payment'}</h2>
     {orderReference ? <>
-      <p role="status">{order ? paymentStatus[order.status] : 'Checking payment status…'}</p>
+      <p role="status">{order?.paymentModeChanged ? 'This checkout was started in a different payment mode.' :
+        order ? paymentStatus[order.status] : 'Checking payment status…'}</p>
       <p>Order reference {orderReference}</p>
       {order && <p>Order total {price(order.amount / 100)}</p>}
       {isPending && order?.orderId && !submitted && <button type="button" className="btn btn--gold"
         disabled={busy} onClick={resumePayment}>Continue to Razorpay</button>}
-      {(detailsUnavailable || ['expired', 'cancelled'].includes(order?.status)) &&
+      {(detailsUnavailable || order?.paymentModeChanged || ['expired', 'cancelled'].includes(order?.status)) &&
         <button type="button" className="btn btn--outline" onClick={startOver}>Return to checkout</button>}
     </> : <form className="form-grid" onSubmit={submit}>
       <Field label="Full name" name="name" required minLength={2} autoComplete="name" />

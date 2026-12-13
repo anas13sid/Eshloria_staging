@@ -7,13 +7,24 @@ import { pool } from './db/pool.js'
 import { createSmtpSender } from './email/smtp.js'
 import { startOrderEmailWorker } from './email/worker.js'
 import { createOrderHandler } from './orders/routes.js'
-import { testGateway } from './payments/gateway.js'
+import { razorpayGateway } from './payments/gateway.js'
 import { startPaymentWorker } from './payments/worker.js'
 import { serveQuote } from './quote.js'
 
 const smtp = createSmtpSender()
 const auth = createAuthHandler(pool, { mailer: createCodeMailer(smtp) })
-const gateway = testGateway()
+const gateway = razorpayGateway()
+if (gateway) {
+  try {
+    await pool.query('SELECT payment_mode FROM payment_orders LIMIT 0')
+    await pool.query('SELECT payment_mode FROM payment_events LIMIT 0')
+    await pool.query('SELECT order_id FROM email_outbox LIMIT 0')
+  } catch (error) {
+    console.error('Payment database check failed. Verify the database connection and migrations 003–006.', error.code || error.name)
+    await pool.end()
+    process.exit(1)
+  }
+}
 const orders = createOrderHandler(pool, { gateway })
 
 createServer((request, response) => {
@@ -27,7 +38,7 @@ createServer((request, response) => {
   if (/^\/api\/products(?:\/[^/]+)?\/?$/.test(path)) return serveCatalog(pool, request, response, path)
   response.writeHead(404)
   response.end()
-}).listen(Number(process.env.PORT || 3001))
+}).listen(Number(process.env.PORT || 3001), process.env.BACKEND_BIND_HOST || (gateway?.mode === 'live' ? '127.0.0.1' : undefined))
 
 startPaymentWorker(pool, gateway)
 startOrderEmailWorker(pool, smtp)

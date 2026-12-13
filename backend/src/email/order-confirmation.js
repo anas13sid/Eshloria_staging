@@ -32,6 +32,7 @@ export function orderConfirmationMessage(order, lines, {
   const support = STORE_SETTINGS.email
   const orderUrl = confirmationUrl(storefrontUrl, reference)
   const addressedName = order.recipient_name
+  const testNotice = order.payment_mode === 'test' ? 'Test Mode order. No real payment was collected.' : ''
   const lineSummary = lines.map(line => ({
     name: line.product_name,
     size: line.pack_label,
@@ -65,6 +66,7 @@ export function orderConfirmationMessage(order, lines, {
         <tr><td align="center" style="padding:33px 24px 25px;background:#faf4e9">
           <h1 style="margin:0 0 12px;font-family:Georgia,serif;font-size:32px;line-height:1.15;font-weight:normal;color:#241b13">Thank you for your order</h1>
           <p style="margin:0;line-height:1.55;color:#61584b">Hi ${escapeHtml(addressedName)}, your payment has been received and your order is confirmed.</p>
+          ${testNotice ? `<p style="margin:12px 0 0;color:#61584b">${testNotice}</p>` : ''}
         </td></tr>
         <tr><td style="padding:26px 24px 32px">
           <h2 style="margin:0 0 10px;font-family:Georgia,serif;font-size:24px;line-height:1.2;font-weight:normal">Order summary</h2>
@@ -95,6 +97,7 @@ export function orderConfirmationMessage(order, lines, {
   const text = [
     'Eshloria Beauty & Wellness',
     '',
+    ...(testNotice ? [testNotice, ''] : []),
     `Hi ${addressedName}, your payment has been received and your order is confirmed.`,
     `Order reference: ${reference}`,
     `Paid on: ${paidDate}`,
@@ -111,7 +114,7 @@ export function orderConfirmationMessage(order, lines, {
     to: order.recipient_email,
     replyTo: support,
     messageId: `<order-confirmation-${order.delivery_key}@eshloria.com>`,
-    subject: ' Your Eshloria order is confirmed',
+    subject: (testNotice ? '[Test Mode] ' : '') + 'Your Eshloria order is confirmed',
     text,
     html,
     attachments: [{ filename: 'eshloria-logo.png', path: logoPath, cid: 'eshloria-logo', contentType: 'image/png' }],

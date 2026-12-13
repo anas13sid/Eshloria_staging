@@ -97,7 +97,7 @@ export default function Admin() {
           <button className="btn btn--outline" disabled={busy}>Save</button>
         </form>)}
       {section==='Users' && <p>Customer accounts will appear here once the user directory is connected.</p>}
-      {section==='Orders' && (panel.orders.length ? panel.orders.map(o=><div className="summary-row staff-order" key={o.reference}><span>{o.reference}</span><strong>{price(o.total)}</strong><span className="staff-status">{o.history ? (o.paid ? 'Paid · Test history' : 'Unpaid · Test history') : statuses[o.status]}{o.needsReview && o.status !== 'payment_review' ? ' · Payment review' : ''}</span></div>) : <p>No orders yet.</p>)}
+      {section==='Orders' && (panel.orders.length ? panel.orders.map(o=><div className="summary-row staff-order" key={o.reference}><span>{o.reference}</span><strong>{price(o.total)}</strong><span className="staff-status">{o.history ? (o.paid ? 'Paid · Test history' : 'Unpaid · Test history') : statuses[o.status]}{o.paymentMode === 'test' ? ' · Test Mode' : ''}{o.needsReview && o.status !== 'payment_review' ? ' · Payment review' : ''}</span></div>) : <p>No orders yet.</p>)}
       {['Offers','Coupons'].includes(section) && <>
         <p>Drafts are saved for review. Checkout discounts are not active yet.</p>
         <form className="admin-row" onSubmit={e=>{const v=form(e);submit('promotions',{kind,name:v.name,percent:Number(v.percent)})}}>
