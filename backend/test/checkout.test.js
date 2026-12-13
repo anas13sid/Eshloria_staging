@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict'
+import { createHmac, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { test } from 'node:test'
+import { newGuest, signIn } from '../src/auth/sessions.js'
+import { editSku } from '../src/catalog.js'
+import { initializeCatalog } from '../src/catalog-seed.js'
+import { createOrderHandler } from '../src/orders/routes.js'
+import { testGateway, validSignature } from '../src/payments/gateway.js'
+import { runPaymentWorker } from '../src/payments/worker.js'
+import { buildQuote } from '../src/quote.js'
+import { runOrderEmailWorker } from '../src/email/worker.js'
+import { database } from './support/database.js'
+
+const origin = 'http://localhost:5173'
+const secret = 'fixture-webhook-signing-key'
+const checkoutSecret = 'fixture-checkout-signing-key'
+const email = 'manager@example.com'
+const delivery = { name: 'Test shopper', address: '42 Example Road', phone: '9876500000', pincode: '440001' }
+const sign = (key, value) => createHmac('sha256', key).update(value).digest('hex')
+
+function call(handler, path, { cookie, data, raw, headers = {}, method = 'POST' } = {}) {
+  const req = Readable.from(raw || data ? [Buffer.from(raw ?? JSON.stringify(data))] : [])
+  req.method = method
+  req.headers = { origin, 'content-type': 'application/json', cookie, ...headers }
+  const result = {}
+  const res = {
+    writeHead(status) { result.status = status },
+    end(body) { result.data = JSON.parse(body) },
+  }
+  return handler(req, res, path).then(() => result)
+}
+
+test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
+  const db = await database(t)
+  await db.query(await readFile(new URL('../migrations/003_create_commerce_schema.sql', import.meta.url), 'utf8'))
+  const outboxMigration = await readFile(new URL('../migrations/005_add_order_confirmation_outbox.sql', import.meta.url), 'utf8')
+  await db.query(outboxMigration)
+  await db.query(outboxMigration)
+  const seed = { email, products: [{ id: 1, name: 'Lumevia', price: 470, mrp: 500, size: '60 ml' }], legacyPrice: () => 40 }
+  await initializeCatalog(db, seed)
+  const { rows: [sku] } = await db.query('SELECT * FROM skus WHERE code = $1', ['LEGACY-1'])
+  assert.equal(Number(sku.price_paise), 4000)
+  assert.equal(sku.sale_enabled, false)
+  await editSku(db, email, 'inventory', { skuId: sku.public_id, quantity: 1, inStock: true })
+  await initializeCatalog(db, { ...seed, legacyPrice: () => 30 })
+  const { rows: [updatedSku] } = await db.query('SELECT * FROM skus WHERE code = $1', ['LEGACY-1'])
+  assert.equal(Number(updatedSku.price_paise), 4000)
+  assert.equal(updatedSku.sale_enabled, true)
+  const items = [{ skuId: sku.public_id, qty: 1 }]
+
+  async function shopper(email) {
+    const { rows: [customer] } = await db.query(`
+      INSERT INTO customers(full_name,email,email_verified_at) VALUES ('Shopper',$1,now()) RETURNING *
+    `, [email])
+    const guest = await newGuest(db)
+    const session = await signIn(db, customer, guest.id)
+    return session.cookie.split(';')[0]
+  }
+  const first = await shopper('first@example.com')
+  const second = await shopper('second@example.com')
+
+  const providerOrders = new Map()
+  const providerPayments = new Map()
+  let uncertain = false
+  let creates = 0
+  const gateway = {
+    key: 'rzp_test_fixture',
+    verifyCheckout: (id, payment, signature) => validSignature(checkoutSecret, id + '|' + payment, signature),
+    async createOrder(order) {
+      creates++
+      const provider = { id: 'order_Fixture' + creates, receipt: order.merchant_ref, amount: Number(order.total_paise), currency: 'INR', status: 'created' }
+      providerOrders.set(provider.id, provider)
+      if (uncertain) throw new Error('Simulated gateway timeout after order creation')
+      return provider
+    },
+    getOrder: async id => providerOrders.get(id),
+    findOrder: async receipt => [...providerOrders.values()].find(order => order.receipt === receipt),
+    getPayment: async id => providerPayments.get(id),
+    listPayments: async id => [...providerPayments.values()].filter(payment => payment.order_id === id),
+  }
+  const handler = createOrderHandler(db, { gateway, webhookSecret: secret, origin })
+  const create = (cookie, data, key = randomUUID()) => call(handler, '/api/payments/create', {
+    cookie, data, headers: { 'idempotency-key': key },
+  })
+  const getOrder = (cookie, receipt) => call(handler, '/api/orders/' + receipt, { cookie, method: 'GET' })
+  const quote = async () => {
+    const { quoteKey, totalPaise } = await buildQuote(db, items)
+    return { items, quoteKey, totalPaise, customer: delivery }
+  }
+  const eventFor = (payment, event = 'payment.captured') => JSON.stringify({ event, payload: { payment: { entity: payment } } }, null, 2)
+  const webhook = (raw, id, signature = sign(secret, raw)) => call(handler, '/api/payments/webhook', {
+    raw, headers: { 'x-razorpay-event-id': id, 'x-razorpay-signature': signature },
+  })
+  const inventory = async () => (await db.query('SELECT on_hand,reserved FROM inventory WHERE sku_id = $1', [sku.id])).rows[0]
+
+  await t.test('validates ownership and quantity, reprices, and reuses the order on retry', async () => {
+    const accepted = await quote()
+    assert.equal(accepted.totalPaise, 4000)
+    assert.equal((await create(undefined, accepted)).status, 401)
+    assert.equal((await create(first, { ...accepted, customer: { ...delivery, phone: '123' } })).status, 400)
+    await editSku(db, email, 'price', { skuId: sku.public_id, pricePaise: 4100 })
+    const changed = await create(first, accepted)
+    assert.equal(changed.status, 409)
+    assert.equal(changed.data.quote.totalPaise, 4100)
+    assert.equal(creates, 0)
+    const input = await quote()
+    const key = randomUUID()
+    const otherKey = randomUUID()
+    const [primary, primaryRetry, alternate] = await Promise.all([
+      create(first, input, key), create(first, input, key), create(second, input, otherKey),
+    ])
+    assert.equal(primary.data.receipt, primaryRetry.data.receipt)
+    assert.notEqual(Boolean(primary.data.receipt), Boolean(alternate.data.receipt))
+    const [winner, winnerKey, loser, reference] = primary.data.receipt
+      ? [first, key, second, primary.data.receipt]
+      : [second, otherKey, first, alternate.data.receipt]
+    assert.equal((await create(winner, input, winnerKey)).data.receipt, reference)
+    assert.equal(creates, 1)
+    assert.equal((await create(winner, { ...input, customer: { ...delivery, pincode: '440002' } }, winnerKey)).data.code, 'IDEMPOTENCY_CONFLICT')
+    assert.deepEqual(await inventory(), { on_hand: 1, reserved: 1 })
+    const { receipt, orderId } = (await getOrder(winner, reference)).data
+    assert.equal((await getOrder(loser, receipt)).status, 404)
+    const payment = { id: 'pay_Fixture1', order_id: orderId, amount: 4100, currency: 'INR', status: 'captured' }
+    const raw = eventFor(payment)
+    providerPayments.set(payment.id, payment)
+    assert.equal((await webhook(raw, 'test-1', sign(secret, JSON.stringify(JSON.parse(raw))))).status, 401)
+    assert.equal((await webhook(raw, 'test-1')).status, 200)
+    assert.equal((await webhook(raw, 'test-1')).status, 200)
+    const pending = await getOrder(winner, receipt)
+    assert.equal(pending.data.status, 'pending')
+    assert.equal(pending.data.items, undefined)
+    assert.equal((await db.query('SELECT id FROM email_outbox')).rows.length, 0)
+    await runPaymentWorker(db, gateway)
+    const confirmed = await getOrder(winner, receipt)
+    assert.equal(confirmed.data.status, 'paid')
+    assert.equal(confirmed.data.amount, 4100)
+    assert.equal(confirmed.data.shipping, 0)
+    assert.deepEqual(confirmed.data.items, [{ sku: 'LEGACY-1', name: 'Lumevia', size: '60 ml', quantity: 1, amount: 4100 }])
+    assert.equal(confirmed.data.receipt_email, undefined)
+    assert.equal((await getOrder(loser, receipt)).status, 404)
+    const verify = { receipt, paymentId: payment.id, signature: sign(checkoutSecret, orderId + '|' + payment.id) }
+    assert.equal((await call(handler, '/api/payments/verify', { cookie: winner, data: { ...verify, signature: 'bad' } })).status, 400)
+    assert.equal((await call(handler, '/api/payments/verify', { cookie: winner, data: verify })).data.paid, true)
+    assert.deepEqual(await inventory(), { on_hand: 0, reserved: 0 })
+    assert.equal((await db.query('SELECT id FROM payment_events')).rows.length, 1)
+    const delayedFailure = { ...payment, status: 'failed' }
+    providerPayments.set(payment.id, delayedFailure)
+    await webhook(eventFor(delayedFailure, 'payment.failed'), 'test-delayed-failure')
+    await runPaymentWorker(db, gateway)
+    assert.equal((await getOrder(winner, receipt)).data.status, 'paid')
+    assert.deepEqual(await inventory(), { on_hand: 0, reserved: 0 })
+    assert.equal((await db.query("SELECT id FROM stock_movements WHERE kind = 'sale'")).rows.length, 1)
+    assert.equal((await db.query('SELECT amount_paise FROM payments')).rows[0].amount_paise.toString(), '4100')
+
+    const { rows: queued } = await db.query(`
+      SELECT e.recipient_email, e.status FROM email_outbox e JOIN orders o ON o.id = e.order_id
+      WHERE o.public_id = $1
+    `, [receipt])
+    assert.deepEqual(queued, [{ recipient_email: winner === first ? 'first@example.com' : 'second@example.com', status: 'pending' }])
+    const messages = []
+    await runOrderEmailWorker(db, async message => {
+      messages.push(message)
+      throw Object.assign(new Error('Simulated SMTP timeout'), { code: 'ETIMEDOUT' })
+    })
+    const { rows: [retry] } = await db.query('SELECT status, attempt_count, last_error_code FROM email_outbox')
+    assert.deepEqual(retry, { status: 'pending', attempt_count: 1, last_error_code: 'ETIMEDOUT' })
+    await db.query("UPDATE email_outbox SET next_attempt_at = now(), lease_until = now() - interval '1 second', lease_token = $1", [randomUUID()])
+    const send = async message => {
+      messages.push(message)
+      return { accepted: [message.to], messageId: message.messageId }
+    }
+    await runOrderEmailWorker(db, send)
+    await runOrderEmailWorker(db, send)
+    assert.equal(messages.length, 2)
+    assert.equal(messages[0].messageId, messages[1].messageId)
+    assert.equal(messages[1].to, queued[0].recipient_email)
+    assert.match(messages[1].html, /Thank you for your order/)
+    assert.match(messages[1].text, /Total paid: ₹41.00/)
+    assert.match(messages[1].text, new RegExp(receipt))
+    assert.equal((await db.query('SELECT status FROM email_outbox')).rows[0].status, 'sent')
+
+  })
+
+  await t.test('recovers uncertain creation and releases an expired hold before handling a late capture', async () => {
+    await editSku(db, email, 'inventory', { skuId: sku.public_id, quantity: 1, inStock: true })
+    uncertain = true
+    const input = await quote()
+    const placed = await create(first, input)
+    assert.equal(placed.status, 202)
+    const receipt = placed.data.receipt
+    assert.equal(placed.data.orderId, undefined)
+    await db.query("UPDATE payment_orders SET updated_at = now() - interval '1 minute' WHERE merchant_ref = $1", [receipt])
+    await runPaymentWorker(db, gateway)
+    const { orderId } = (await getOrder(first, receipt)).data
+    assert.ok(orderId)
+    assert.equal(creates, 2)
+    await db.query("UPDATE orders SET created_at = now() - interval '2 hours', hold_expires_at = now() - interval '1 minute' WHERE public_id = $1", [receipt])
+    await db.query("UPDATE payment_orders SET updated_at = now() - interval '1 minute' WHERE merchant_ref = $1", [receipt])
+    await runPaymentWorker(db, gateway)
+    assert.equal((await getOrder(first, receipt)).data.status, 'expired')
+    assert.deepEqual(await inventory(), { on_hand: 1, reserved: 0 })
+
+    uncertain = false
+    const next = await create(second, await quote())
+    assert.equal(next.status, 200)
+    const late = { id: 'pay_FixtureLate', order_id: orderId, amount: input.totalPaise, currency: 'INR', status: 'captured' }
+    providerPayments.set(late.id, late)
+    await webhook(eventFor(late), 'test-late')
+    await runPaymentWorker(db, gateway)
+    assert.equal((await getOrder(first, receipt)).data.status, 'payment_review')
+    const reviewMail = await db.query('SELECT e.id FROM email_outbox e JOIN orders o ON e.order_id = o.id WHERE o.public_id = $1', [receipt])
+    assert.equal(reviewMail.rows.length, 0)
+    assert.equal((await getOrder(second, next.data.receipt)).data.status, 'pending')
+    assert.deepEqual(await inventory(), { on_hand: 1, reserved: 1 })
+    const { rows: [payment] } = await db.query('SELECT status, review_reason FROM payments WHERE provider_payment_ref = $1', [late.id])
+    assert.deepEqual(payment, { status: 'captured', review_reason: 'stock_unavailable_after_expiry' })
+  })
+
+  await t.test('flags a mismatched capture and settles a subsequent valid browser callback once', async () => {
+    const { rows: [reserved] } = await db.query(`
+      SELECT o.public_id, o.total_paise, p.provider_order_ref FROM orders o
+      JOIN payment_orders p ON p.order_id = o.id WHERE o.status = 'pending'
+    `)
+    const mismatch = { id: 'pay_Mismatch', order_id: reserved.provider_order_ref, currency: 'INR', amount: Number(reserved.total_paise) - 1, status: 'captured' }
+    providerPayments.set(mismatch.id, mismatch)
+    await webhook(eventFor(mismatch), 'test-mismatch')
+    await db.query("UPDATE payment_events SET lease_token = $1, lease_until = now() - interval '1 second' WHERE provider_event_ref = 'test-mismatch'", [randomUUID()])
+    await runPaymentWorker(db, gateway)
+    assert.equal((await getOrder(second, reserved.public_id)).data.status, 'payment_review')
+    assert.deepEqual(await inventory(), { on_hand: 1, reserved: 0 })
+
+    const placed = await create(first, await quote())
+    const { receipt, orderId, amount } = placed.data
+    const payment = { id: 'pay_BrowserCapture', order_id: orderId, currency: 'INR', amount, status: 'captured' }
+    providerPayments.set(payment.id, payment)
+    const data = {
+      receipt, paymentId: payment.id, razorpayOrderId: orderId,
+      signature: sign(checkoutSecret, orderId + '|' + payment.id),
+    }
+    assert.equal((await call(handler, '/api/payments/verify', { cookie: second, data })).status, 404)
+    const mismatchResult = await call(handler, '/api/payments/verify', {
+      cookie: first, data: { ...data, razorpayOrderId: 'order_WrongOrder' },
+    })
+    assert.equal(mismatchResult.status, 400)
+    assert.match(mismatchResult.data.error, /Razorpay order ID/)
+    assert.equal((await getOrder(first, receipt)).data.status, 'pending')
+    assert.equal((await call(handler, '/api/payments/verify', { cookie: first, data })).data.status, 'paid')
+    await webhook(eventFor(payment), 'test-browser-capture')
+    await runPaymentWorker(db, gateway)
+    assert.deepEqual(await inventory(), { on_hand: 0, reserved: 0 })
+    assert.equal((await db.query("SELECT id FROM stock_movements WHERE kind = 'sale'")).rows.length, 2)
+  })
+})
+
+test('Razorpay client is restricted to Test Mode and sends the saved amount and receipt', async () => {
+  assert.equal(testGateway({ key: 'rzp_live_fixture', secret }), null)
+  const gateway = testGateway({
+    key: 'rzp_test_fixture',
+    secret,
+    fetcher: async (url, options) => {
+      assert.equal(url, 'https://api.razorpay.com/v1/orders')
+      assert.equal(options.method, 'POST')
+      assert.deepEqual(JSON.parse(options.body), { receipt: 'receipt-uuid', amount: 4000, currency: 'INR' })
+      return { ok: true, json: async () => ({ id: 'order_Fixture' }) }
+    },
+  })
+  assert.equal((await gateway.createOrder({ merchant_ref: 'receipt-uuid', total_paise: '4000', currency: 'INR' })).id, 'order_Fixture')
+})

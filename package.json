@@ -1,0 +1,14 @@
+{
+  "name": "eshloria",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w frontend",
+    "build": "npm run build -w frontend",
+    "server": "npm start -w backend",
+    "db:setup": "node backend/scripts/setup-catalog.js"
+  }
+}

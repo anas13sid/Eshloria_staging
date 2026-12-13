@@ -1,0 +1,29 @@
+# Eshloria frontend plan
+
+**Status.** The React storefront already supports browsing, a browser-saved cart, Razorpay test checkout and policy pages. Expand the basic admin panel and connect shopping flows to the [PostgreSQL design](docs/database-design.md). Use UUIDs for resource references in routes, cart entries and API calls. The browser owns navigation, forms, accessibility and feedback. It displays the API’s decisions about price, availability, permissions and order status. See the [feature plan](plan.md) and [backend plan](backend-plan.md).
+
+## Feature ownership
+
+| Feature ID | Frontend responsibility | Acceptance check |
+| --- | --- | --- |
+| WEB-01, CAT-01 | Preserve existing product links, category filters, sorting, photos, pack details and INR prices when moving to the public catalog API. In admin, provide a searchable product list, preview and publish actions for new drafts, live edits, photo upload with alt text, and archiving. | A shopper can open an existing product link. Staff can publish a pack without a deployment. A stale edit prompts the editor to reload and review their changes. |
+| WEB-02, INV-01 | Keep SKU and quantity choices in the cart across reloads. Map saved legacy product IDs to current packs. Show sold-out or archived items and let the shopper correct their cart. The stock screen shows on-hand, reserved and available counts, plus receipt and correction forms with reasons. | A returning shopper sees which cart item became unavailable. A rejected stock correction leaves the displayed balance at the last confirmed value and explains the issue. |
+| WEB-03, ORD-01 | Collect delivery details, request a quote and show item prices, savings, shipping and final payable amount. Submit the accepted quote with one key per checkout attempt. On a timeout retry that same request. Show the saved order reference, hold expiry and current status. | A changed total is presented for approval before resubmission. A double click or network retry shows one order reference. |
+| PAY-01 | Open the existing Razorpay Checkout using the gateway order attached to the saved checkout. Forward its result to the backend and refresh order status on return or reload. | Closing Checkout or losing connectivity shows the latest server status and a safe retry when eligible. Display Paid only after the backend confirms capture. |
+| DOC-01 | Require a receipt email for guests and signed-in shoppers. Prefill a known email and let the shopper review or correct it before payment. Explain that payment details and an itemized PDF invoice will be emailed there. | A phone-only shopper can provide an email without creating another account. After payment, show the masked recipient and distinguish queued, sent and failed email states using the API status. |
+| PRM-01 | Give staff controls for offer scope, value, schedule and pause. Label schedule time zones. Show shoppers the winning offer and distinguish its saving from the existing MRP comparison. | A shopper can tell which items received the offer and reconcile their savings with the quoted total. |
+| PRM-02 | Give staff controls for coupon eligibility, dates, minimum spend, usage limit and disabling a code. Let shoppers apply or remove a code and display the API’s outcome, including when an automatic offer saves more. | Applying, removing or entering an expired code refreshes the quote and gives an accessible status message. |
+| ACC-01 | Offer phone or email, request a code, verify it, and support resend, change of contact, sign-out and guest checkout. Preserve the cart through verification. Follow server-provided retry timing. | A shopper can complete either channel with a keyboard, recover from an expired code and return to checkout with their cart intact. |
+| ADM-01 | Provide a private staff entry, MFA flow and navigation based on permissions returned by the API. Handle session expiry and denied actions explicitly. | A signed-out visitor sees sign-in. A staff member whose permission changed sees the server’s denial and no misleading success message. |
+| WEB-04 | Maintain accessible About, Contact, Shipping, Refund, Privacy and Terms pages and link relevant policies from checkout. | A mobile shopper can reach shipping and refund terms before placing an order. |
+
+## Browser security and reliability
+
+- **Storage.** Persist only the cart identifiers and quantities needed between visits. Keep OTPs, addresses and delivery details out of local storage, URLs and analytics. Use the server-issued session cookie. Clear account-specific cached data on logout or account changes.
+- **Rendering.** Render product copy, coupon feedback and staff input as escaped text. Restrict media and outbound links to approved schemes and destinations. Keep provider secrets out of the frontend bundle. Configure a Content Security Policy at the serving layer for the origins the storefront uses.
+- **Requests.** Include CSRF protection on session-authenticated writes. Handle field errors inline, session expiry with sign-in, and conflicts with a refresh and review. Ignore stale quote responses when a shopper changes quantities or coupons quickly. Enable submission only when the displayed quote matches the current inputs.
+- **Payment privacy.** Let Razorpay collect payment credentials. Keep card details, UPI PINs and payment callback data out of storefront logs and analytics.
+
+## Integration gate
+
+Walk through the same pack as staff and shopper on mobile and desktop. Publish it, receive stock, apply a coupon and pay for a guest order in Razorpay test mode and check the emailed invoice against the accepted quote. Repeat checkout after OTP sign-in. Exercise a lost connection after submit, a price change, a revoked staff permission and an expired code. Verify focus, error messages, cart contents and the displayed reference after each recovery.

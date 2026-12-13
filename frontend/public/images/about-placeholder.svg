@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" width="800" height="1000">
+  <!-- PLACEHOLDER: replace with a photo of you, your team or your product shoot (portrait, 4:5) -->
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="42%" r="60%">
+      <stop offset="0" stop-color="#d4b483" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#d4b483" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ecdab6"/>
+      <stop offset="0.5" stop-color="#d4b483"/>
+      <stop offset="1" stop-color="#a8865a"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="1000" fill="#111110"/>
+  <rect width="800" height="1000" fill="url(#glow)"/>
+  <rect x="40" y="40" width="720" height="920" fill="none" stroke="#d4b483" stroke-opacity="0.35"/>
+  <!-- botanical line art -->
+  <g fill="none" stroke="url(#gold)" stroke-width="2" stroke-linecap="round">
+    <path d="M400 760 C400 620 400 500 400 330"/>
+    <path d="M400 640 C340 610 300 560 290 490 C350 510 390 560 400 640"/>
+    <path d="M400 560 C460 530 500 480 510 410 C450 430 410 480 400 560"/>
+    <path d="M400 470 C350 440 325 395 322 340 C372 360 396 405 400 470"/>
+    <path d="M400 400 C445 375 470 335 474 290 C432 305 405 345 400 400"/>
+    <circle cx="400" cy="300" r="26"/>
+    <circle cx="400" cy="300" r="10" fill="#d4b483" fill-opacity="0.4"/>
+  </g>
+  <text x="400" y="850" text-anchor="middle" font-family="Georgia, serif" font-size="34" font-style="italic" fill="#ecdab6">Your photo here</text>
+  <text x="400" y="890" text-anchor="middle" font-family="Arial, sans-serif" font-size="16" letter-spacing="6" fill="#a39b8e">ESHLORIA BEAUTY</text>
+</svg>
