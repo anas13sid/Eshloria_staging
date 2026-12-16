@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { get } from '../api/post.js'
 import { useCustomer } from '../CustomerSession.jsx'
-import { price, useCart } from '../store.jsx'
+import { price, storeLinks, useCart } from '../store.jsx'
 
 export default function OrderConfirmation({ orderId }) {
   return <main id="main" className="theme-light">
@@ -12,43 +12,41 @@ export default function OrderConfirmation({ orderId }) {
 }
 
 function OrderDetails({ orderId }) {
-  const { customer, setCustomer, openAuth, error: sessionError, retry: retrySession } = useCustomer()
+  const { customer, openAuth } = useCustomer()
   const { clear, count } = useCart()
   const [confirmation, setConfirmation] = useState(null)
   const customerId = customer?.id
-  const order = confirmation?.customerId === customerId ? confirmation?.order : null
-  const [error, setError] = useState('')
+  const current = confirmation?.customerId === customerId ? confirmation : null
+  const order = current?.order
+  const error = current?.error
   const [attempt, setAttempt] = useState(0)
   const [bagCleared, setBagCleared] = useState(false)
 
   useEffect(() => {
-    if (!customerId || !orderId) return
+    if (!orderId) return
     const controller = new AbortController()
     get('/api/orders/' + encodeURIComponent(orderId), controller.signal).then(result => {
       if (!controller.signal.aborted) setConfirmation({ customerId, order: result })
     }).catch(error => {
       if (controller.signal.aborted) return
-      if (error.code === 'SESSION_REQUIRED') setCustomer(null)
-      else setError(error.message)
+      setConfirmation({ customerId, error })
     })
     return () => controller.abort()
-  }, [customerId, orderId, attempt, setCustomer])
+  }, [customerId, orderId, attempt])
 
-  if (!orderId || customer === null || sessionError || error || order?.status !== 'paid') {
+  if (!orderId || order?.status !== 'paid') {
     return <section className="summary-card confirmation-message">
       <h1>Order confirmation</h1>
       {!orderId ? <p>Open checkout to view your order status.</p>
-        : customer === null ? <>
-          <p>Sign in to view your order confirmation.</p>
-          <button type="button" className="btn btn--gold" aria-haspopup="dialog"
-            onClick={event => openAuth({ trigger: event.currentTarget })}>Sign in</button>
-        </> : sessionError ? <>
-          <p role="alert">{sessionError}</p>
-          <button type="button" className="btn btn--outline" onClick={retrySession}>Try again</button>
+        : error?.status === 401 || error?.status === 404 ? <>
+          <p>For a guest order, use the browser where you checked out or check your confirmation email. For help, <a href={storeLinks.email}>contact support</a> with your order reference.</p>
+          <p>Order reference {orderId}</p>
+          {!customer && <button type="button" className="btn btn--outline" aria-haspopup="dialog"
+            onClick={event => openAuth({ trigger: event.currentTarget })}>Sign in for an account order</button>}
         </> : error ? <>
-          <p role="alert">{error}</p>
+          <p role="alert">{error.message}</p>
           <button type="button" className="btn btn--outline" onClick={() => {
-            setError('')
+            setConfirmation(null)
             setAttempt(value => value + 1)
           }}>Try again</button>
         </> : !order ? <p role="status">Checking your order…</p>

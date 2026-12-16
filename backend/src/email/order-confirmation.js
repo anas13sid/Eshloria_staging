@@ -31,6 +31,7 @@ export function orderConfirmationMessage(order, lines, {
   const shipping = Number(order.shipping_paise) ? money(order.shipping_paise) : 'Free'
   const support = STORE_SETTINGS.email
   const orderUrl = confirmationUrl(storefrontUrl, reference)
+  const orderLinkLabel = order.guest ? 'View order in your checkout browser' : 'View order'
   const addressedName = order.recipient_name
   const testNotice = order.payment_mode === 'test' ? 'Test Mode order. No real payment was collected.' : ''
   const lineSummary = lines.map(line => ({
@@ -81,7 +82,7 @@ export function orderConfirmationMessage(order, lines, {
           </table>
           ${orderUrl ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:23px auto 0">
             <tr><td align="center" bgcolor="#272018" style="padding:14px 23px;border-radius:4px">
-              <a href="${escapeHtml(orderUrl)}" style="display:inline-block;color:#fff5e3;font-weight:bold;text-decoration:none">View order</a>
+              <a href="${escapeHtml(orderUrl)}" style="display:inline-block;color:#fff5e3;font-weight:bold;text-decoration:none">${orderLinkLabel}</a>
             </td></tr>
           </table>` : ''}
         </td></tr>
@@ -105,7 +106,7 @@ export function orderConfirmationMessage(order, lines, {
     ...lineSummary.map(item => `${item.name} (${item.size}) × ${item.quantity} — ${item.amount}`),
     `Shipping: ${shipping}`,
     `Total paid: ${total}`,
-    ...(orderUrl ? ['', `View order: ${orderUrl}`] : []),
+    ...(orderUrl ? ['', `${orderLinkLabel}: ${orderUrl}`] : []),
     '',
     `Questions about your order? Email ${support}.`,
   ].join('\n')

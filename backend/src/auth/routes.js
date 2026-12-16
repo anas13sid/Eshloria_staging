@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import argon2 from 'argon2'
 import { transaction } from '../db/pool.js'
+import { readEmail } from '../http.js'
 import { charge, requestSource } from './rate-limits.js'
 import { clearSessionCookie, currentCustomer, findGuest, newGuest, signIn, tokenDigest } from './sessions.js'
 
@@ -12,12 +13,6 @@ const invalidLogin = { status: 401, body: { error: 'Email or password is incorre
 const invalidCode = { status: 400, body: { error: 'That code is incorrect or expired. Check the code or request a new one.' } }
 const unavailable = { status: 503, body: { error: 'Account services are temporarily unavailable. Try again shortly.' } }
 let dummyPasswordHash
-
-function readEmail(value) {
-  if (typeof value !== 'string') return null
-  const email = value.trim().toLowerCase()
-  return email.length <= 254 && /^[\w.!#$%&'*+/=?^`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email) ? email : null
-}
 
 function validPassword(password, isNew = false) {
   if (typeof password !== 'string' || password.length > 256 || password.includes('\u0000')) return false

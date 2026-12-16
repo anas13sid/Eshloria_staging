@@ -23,7 +23,7 @@ export default function PrivacyPolicy() {
           <p>This policy explains what personal information Eshloria Beauty &amp; Wellness ("we", "us") collects when you use eshloria.com, why we collect it and how we keep it safe. We handle your information in line with Indian law, including the Digital Personal Data Protection Act, 2023.</p>
           <h2>Information we collect</h2>
           <ul>
-            <li><strong>Order details:</strong> your name, mobile number, delivery address and pincode.</li>
+            <li><strong>Order details:</strong> your name, email address, mobile number, delivery address and pincode.</li>
             <li><strong>Account details:</strong> your name and email address when you create an account.</li>
             <li><strong>Payment details:</strong> only the UPI transaction ID you choose to share. We never see or store your UPI PIN, bank password or card details — payments happen inside your own UPI app.</li>
             <li><strong>Messages:</strong> anything you send us on WhatsApp, email or through the contact form.</li>
@@ -44,7 +44,7 @@ export default function PrivacyPolicy() {
             <li>Government or legal authorities, only if the law requires it.</li>
           </ul>
           <h2>Cookies and storage on your device</h2>
-          <p>Your shopping bag is saved in your own browser (local storage) so it is still there if you refresh the page. A session cookie keeps you signed in on that browser. We do not use advertising or tracking cookies. Our fonts are loaded from Google Fonts.</p>
+          <p>Your shopping bag is saved in your own browser (local storage) so it is still there if you refresh the page. A session cookie keeps you signed in and lets you access guest orders in the browser you used to check out. We do not use advertising or tracking cookies. Our fonts are loaded from Google Fonts.</p>
           <h2>How long we keep it</h2>
           <p>We keep order details for as long as needed to deliver your order, handle returns and meet legal, tax and accounting requirements. After that, we delete them or keep them in a form that no longer identifies you.</p>
           <h2>Keeping your data safe</h2>

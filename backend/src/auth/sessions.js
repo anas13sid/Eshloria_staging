@@ -4,10 +4,15 @@ const cookieName = process.env.NODE_ENV === 'production' ? '__Host-eshloria_sess
 const sessionSeconds = 7 * 24 * 60 * 60
 export const guestSeconds = 60 * 60
 
-export function tokenDigest(req) {
+function readToken(req) {
   const cookie = req.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(cookieName + '='))
   const token = cookie?.slice(cookieName.length + 1)
-  return /^[a-f0-9]{64}$/.test(token ?? '') ? digest(token) : null
+  return /^[a-f0-9]{64}$/.test(token ?? '') ? token : null
+}
+
+export function tokenDigest(req) {
+  const token = readToken(req)
+  return token ? digest(token) : null
 }
 
 function digest(token) {
@@ -25,11 +30,12 @@ export async function checkoutSession(db, req, { lock = false } = {}) {
   const token = tokenDigest(req)
   if (!token) return null
   const { rows: [session] } = await db.query(`
-    SELECT c.id AS customer_id, s.id AS session_id, c.public_id AS id, c.full_name AS name, c.email
+    SELECT c.id AS customer_id, s.id AS session_id, c.public_id AS id, c.full_name AS name, c.email,
+      s.expires_at < now() + interval '1 day' AS renew_checkout
     FROM sessions s
-    JOIN customers c ON c.id = s.customer_id
+    LEFT JOIN customers c ON c.id = s.customer_id
     WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
-      AND c.disabled_at IS NULL AND c.email_verified_at IS NOT NULL
+      AND (s.customer_id IS NULL OR (c.disabled_at IS NULL AND c.email_verified_at IS NOT NULL))
     ${lock ? 'FOR UPDATE OF s' : ''}
   `, [token])
   return session ?? null
@@ -37,7 +43,7 @@ export async function checkoutSession(db, req, { lock = false } = {}) {
 
 export async function currentCustomer(db, req) {
   const session = await checkoutSession(db, req)
-  return session ? { id: session.id, name: session.name, email: session.email } : null
+  return session?.customer_id ? { id: session.id, name: session.name, email: session.email } : null
 }
 
 export async function findGuest(db, token) {
@@ -50,14 +56,24 @@ export async function findGuest(db, token) {
   return session?.id ?? null
 }
 
-export async function newGuest(db) {
+export async function newGuest(db, seconds = guestSeconds) {
   const token = randomBytes(32).toString('hex')
   const { rows: [session] } = await db.query(`
     INSERT INTO sessions (token_digest, expires_at) VALUES ($1, now() + $2 * interval '1 second')
     RETURNING id
-  `, [digest(token), guestSeconds])
-  return { id: session.id, cookie: sessionCookie(token, guestSeconds) }
+  `, [digest(token), seconds])
+  return { id: session.id, cookie: sessionCookie(token, seconds) }
 }
+
+export async function extendGuestCheckout(db, req, sessionId) {
+  await db.query(`
+    UPDATE sessions SET expires_at = now() + $2 * interval '1 second', last_seen_at = now()
+    WHERE id = $1
+  `, [sessionId, sessionSeconds])
+  return sessionCookie(readToken(req), sessionSeconds)
+}
+
+export const newGuestCheckout = db => newGuest(db, sessionSeconds)
 
 export async function signIn(db, customer, guestId) {
   const token = randomBytes(32).toString('hex')

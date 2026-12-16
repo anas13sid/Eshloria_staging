@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { useCatalog } from '../api/useCatalog.js'
-import { useCustomer } from '../CustomerSession.jsx'
 import { currentOrderReference, forgetCheckoutAttempt, rememberOrder } from '../api/orders.js'
 import { discounted, price, productUrl, useCart } from '../store.jsx'
 import { Quantity } from './Shop.jsx'
@@ -65,9 +64,7 @@ export function CartPage() {
 
 export function CheckoutPage() {
   const { items, count, ready } = useCart()
-  const { customer, error, openAuth } = useCustomer()
   const [resumeOrder, setResumeOrder] = useState(() => typeof window === 'undefined' ? null : currentOrderReference())
-  const guestWithItems = ready && (count > 0 || resumeOrder) && customer === null && !error
 
   function startOver() {
     rememberOrder(null)
@@ -75,15 +72,11 @@ export function CheckoutPage() {
     setResumeOrder(null)
   }
 
-  useEffect(() => {
-    if (guestWithItems) openAuth({ checkout: true })
-  }, [guestWithItems, openAuth])
-
   return <main className="theme-light" id="main">
     <section className="page-header"><div className="container"><h1>Checkout</h1></div></section>
     <div className="container checkout-page">
       <a className="link-underline" id="checkout-back-to-bag" href="/cart">Back to bag</a>
-      {resumeOrder ? <CheckoutAccess resumeOrder={resumeOrder} onStartOver={startOver} />
+      {resumeOrder ? <Checkout resumeOrder={resumeOrder} onStartOver={startOver} />
         : !ready ? <p role="status">Loading your bag…</p> : !count ?
         <div className="cart-empty"><h2>Your bag is empty</h2><a className="btn btn--gold" href="/shop">Start shopping</a></div>
         : <QuotedCheckout key={JSON.stringify(items)} items={items} count={count} paymentPage />}
@@ -139,28 +132,8 @@ function QuotedCheckout({ items, count, paymentPage = false }) {
               <SummaryRow label="Shipping">{shipping ? price(shipping) : <span className="free-tag">FREE</span>}</SummaryRow>
               <SummaryRow label="Total" variant="total">{price(total)}</SummaryRow>
             </div>
-            {paymentPage ? <CheckoutAccess quote={quote} onQuoteChange={setQuote}
+            {paymentPage ? <Checkout quote={quote} onQuoteChange={setQuote}
               onStartOver={() => setAttempt(value => value + 1)} />
               : <a className="btn btn--gold btn--block" href="/checkout">Checkout</a>}
           </div>)
-}
-
-function CheckoutAccess(props) {
-  const { customer, setCustomer, error, retry, openAuth } = useCustomer()
-  const [expired, setExpired] = useState(false)
-  if (error) return <section className="checkout-section">
-    <p role="alert">{error}</p>
-    <button className="btn btn--outline" onClick={retry}>Try again</button>
-  </section>
-  if (customer === undefined) return <p role="status">Checking your session…</p>
-  if (!customer) return <section className="checkout-section">
-    <p role="status">{expired ? 'Your session expired. Sign in to continue with your bag.'
-      : 'Sign in or create an account to continue to delivery.'}</p>
-    <button className="btn btn--gold" id="checkout-sign-in" type="button" aria-haspopup="dialog"
-      onClick={event => openAuth({ checkout: true, trigger: event.currentTarget })}>Sign in to continue</button>
-  </section>
-  return <Checkout {...props} resumeOrder={props.resumeOrder ?? currentOrderReference()} onSessionExpired={() => {
-    setExpired(true)
-    setCustomer(null)
-  }} />
 }

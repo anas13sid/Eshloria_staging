@@ -1,6 +1,6 @@
 # Eshloria PostgreSQL architecture
 
-Start with one storefront, one stock location, INR, and a small catalog. The launch design has **17 tables**. Customer accounts share one store. If Eshloria later serves independent merchants, introduce store ownership and store-scoped authorization before onboarding a second merchant. The first table is `customers`. Guests can browse and review their bags. The storefront requires a customer session before collecting delivery details. The counts below cover physical columns, including keys and timestamps.
+Start with one storefront, one stock location, INR, and a small catalog. The launch design has **17 tables**. Customer accounts share one store. If Eshloria later serves independent merchants, introduce store ownership and store-scoped authorization before onboarding a second merchant. The first table is `customers`. Shoppers can place orders as guests or sign in to use their account. The counts below cover physical columns, including keys and timestamps.
 
 | Area | Tables | Why |
 | --- | ---: | --- |
@@ -52,6 +52,8 @@ Each challenge has a public UUID, internal guest session ID, normalized email, p
 ### 17. `auth_rate_limits` (4 columns)
 
 A composite key of scope and subject digest identifies each counter. PostgreSQL admits one OTP request per email per 60 seconds across signup, sign-in, and recovery. Separate counters limit requests by source and password attempts by email and source. Expired counters reset on the next request.
+
+Guest checkout uses separate counters for new sessions by source and new orders by source and session. Retries using an existing order's idempotency key reuse that order without consuming a new reservation attempt.
 
 ## 2. Catalog
 
@@ -135,7 +137,7 @@ The webhook handler records the active mode after validating its signing secret.
 
 **Columns.** `id`, `invoice_id`, `order_id`, `delivery_key`, `recipient_email`, `status`, `attempt_count`, `next_attempt_at`, `lease_until`, `lease_token`, `provider_message_ref`, `last_error_code`, `created_at`, `sent_at`.
 
-**Why.** Each job references either an invoice or a paid order. The same transaction that settles a payment queues one HTML and plain-text confirmation per order, addressed to the verified email saved at checkout. The confirmation worker uses a bounded lease and retries SMTP with a stable Message-ID. An SMTP failure leaves the order paid. Future invoice jobs can use the same outbox and attach the PDF.
+**Why.** Each job references either an invoice or a paid order. The same transaction that settles a payment queues one HTML and plain-text confirmation per order. Signed-in orders use the account's verified email, and guest orders use the email entered at checkout. The confirmation worker uses a bounded lease and retries SMTP with a stable Message-ID. An SMTP failure leaves the order paid. Future invoice jobs can use the same outbox and attach the PDF.
 
 ## Checkout and payment rules
 
@@ -143,7 +145,7 @@ The webhook handler records the active mode after validating its signing secret.
 2. **Open Razorpay after commit.** Reuse the saved gateway order when eligible. Verify that the gateway order, captured amount and currency match the local order. Both browser verification and webhook processing use the same settlement transaction.
 3. **Settle once.** Lock the local order first and the affected stock rows in SKU order. Record capture, decrease on-hand and reserved quantities, mark the order paid, and enqueue its confirmation email in the same transaction. PDF invoices will follow in a separate rollout. Replayed capture yields the saved result. An older event cannot downgrade a captured payment.
 4. **Handle expiry and late capture.** An expiry worker first reconciles unresolved gateway attempts. Under the order lock, release held units once and record movements. If capture arrives after release, atomically recheck available stock and settle only if all units can be allocated. Otherwise preserve the captured payment and put the order in payment review for fulfillment or refund resolution.
-5. **Keep guest ownership explicit.** An account order uses its recorded customer for access. A guest order uses its original checkout session, even after token rotation in that browser. Signing in does not alone transfer guest order history to a customer account. An expired guest session requires a verified recovery flow before access can be restored.
+5. **Keep guest ownership explicit.** An account order uses its recorded customer for access. Checkout establishes a seven-day guest session cookie before creating a guest order so the same session can retry a request if the payment response is interrupted. The order stays bound to its original checkout session, including after sign-in rotates the token in that browser. Account history lists purchases made while signed in. Guests can use their email receipt or contact support after the checkout session expires or if they switch devices.
 
 ## Build sequence and migration
 
@@ -183,13 +185,13 @@ If checkout needs to be paused after accepting live payments, disable sales in A
 
 ### Order confirmation email
 
-Run `npm run db:migrate:order-email -w backend` before restarting the updated backend. The confirmation worker uses the existing SMTP settings. Set `ORDER_EMAIL_STOREFRONT_URL` to the public HTTPS storefront origin to include a **View order** link. Test Mode confirmations are labeled as tests. Existing paid orders and historical JSON receipts do not generate email during migration.
+Run `npm run db:migrate:order-email -w backend` before restarting the updated backend. The confirmation worker uses the existing SMTP settings. Set `ORDER_EMAIL_STOREFRONT_URL` to the public HTTPS storefront origin to include a **View order** link. For guests, the link uses the original checkout browser's session, and the email includes the order summary. Test Mode confirmations are labeled as tests. Existing paid orders and historical JSON receipts do not generate email during migration.
 
 Check `email_outbox` for delivery status and retry errors. For an exhausted job, fix the SMTP issue, then set the job back to `pending`, reset `attempt_count` to zero, and set `next_attempt_at` to the current time. A job sent just before an interrupted status update may be retried with the same Message-ID.
 
 ### Implementation sequence
 
-1. Create `customers`, then sessions and staff tables. Apply the separate customer authentication migration and configure email delivery. Checkout collects a delivery mobile number after customer sign-in.
+1. Create `customers`, then sessions and staff tables. Apply the separate customer authentication migration and configure email delivery. Checkout collects a delivery mobile number and asks guests for a receipt email.
 2. Create catalog and inventory tables. Inspect the deployed schema before migrating. Keep existing product keys internally, assign product and SKU UUIDs, and base initial stock on physical opening counts. Migrate staff membership by issuer and subject, preserving roles. Resolve old links and saved numeric cart entries through a temporary server-side compatibility path that returns UUIDs.
 3. Build orders, reservations and Razorpay settlement, then invoices and email. Preserve existing receipt UUIDs if file-backed orders are imported. Reconcile provider references and totals, stage incomplete records for review, and suppress historical email or duplicate stock deductions during import. Require complete snapshots and checkout ownership for new orders.
 4. Grant launch readiness after testing simultaneous last-unit checkouts, request retries, capture after the shopper closes the tab, duplicate and late webhooks, expiry after a restart and guest order isolation. Verify one invoice and email job against the accepted quote.

@@ -1,15 +1,18 @@
 import { transaction } from '../db/pool.js'
 import { isProviderOrder, isProviderPayment } from './gateway.js'
 
-export async function orderDetails(db, match, value, customerId = null) {
+export async function orderDetails(db, match, value, session) {
   const fields = { id: 'o.id', publicId: 'o.public_id', providerId: 'p.provider_order_ref', receipt: 'p.merchant_ref' }
+  const storefrontLookup = match === 'publicId'
+  if (storefrontLookup && !session) return null
   const { rows: [order] } = await db.query(`
     SELECT o.*, p.id AS payment_order_id, p.provider_order_ref, p.state AS gateway_state,
       p.merchant_ref, p.payment_mode, o.hold_expires_at > now() AS hold_active,
       EXISTS (SELECT 1 FROM payments pay WHERE pay.payment_order_id = p.id AND pay.status = 'authorized') AS payment_authorized
     FROM orders o JOIN payment_orders p ON p.order_id = o.id
-    WHERE ${fields[match]} = $1 AND ($2::bigint IS NULL OR o.customer_id = $2)
-  `, [value, customerId])
+    WHERE ${fields[match]} = $1
+    ${storefrontLookup ? 'AND (o.customer_id = $2 OR (o.customer_id IS NULL AND o.checkout_session_id = $3))' : ''}
+  `, storefrontLookup ? [value, session.customer_id, session.session_id] : [value])
   return order ?? null
 }
 

@@ -30,7 +30,7 @@ export default function Terms() {
           </ul>
           <h2>Placing an order</h2>
           <ul>
-            <li>Sign in or create an account before entering a delivery address. Enter a mobile number where the courier can reach you.</li>
+            <li>You can check out as a guest or sign in to your account. Enter an email address for your confirmation and a mobile number where the courier can reach you.</li>
             <li>Checkout opens Razorpay. Payment confirmation follows verification by our server.</li>
             <li>We may decline or cancel an order (for example, if a product is out of stock or details look incorrect). If you have already paid, we refund you in full.</li>
           </ul>

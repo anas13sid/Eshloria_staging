@@ -17,7 +17,7 @@ export async function orderHistory(db, { customerId = null, offset = 0, staff = 
   const { rows } = await db.query(`
     WITH recent AS (
       SELECT id, public_id, customer_id, recipient_name, total_paise, status, created_at
-      FROM orders WHERE ($1::bigint IS NULL OR customer_id = $1)
+      FROM orders WHERE customer_id = $1::bigint OR ($1 IS NULL AND $4::boolean)
       ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
     )
     SELECT o.public_id AS reference, o.status, o.total_paise, o.created_at,
@@ -35,7 +35,7 @@ export async function orderHistory(db, { customerId = null, offset = 0, staff = 
     FROM recent o
     ${staff ? 'LEFT JOIN customers c ON c.id = o.customer_id' : ''}
     ORDER BY o.created_at DESC, o.id DESC
-  `, [customerId, size + 1, offset])
+  `, [customerId, size + 1, offset, staff])
   return pageResult(rows.map(row => ({
     reference: row.reference,
     status: row.status,

@@ -51,11 +51,11 @@ test('customer authentication and checkout against PostgreSQL', async t => {
   const allowResend = () => db.query(`UPDATE auth_rate_limits SET resets_at = clock_timestamp() WHERE scope = 'otp-send-email'`)
   const signup = { email: signupEmail, purpose: 'signup', name: 'Test Shopper', password }
 
-  await t.test('blocks cross-origin writes and guest payment creation', async () => {
+  await t.test('blocks cross-origin auth writes and keeps account order history private', async () => {
     assert.equal((await browser.call('session')).body.customer, null)
     assert.equal((await browser.call('otp/request', signup, { requestOrigin: 'https://elsewhere.test' })).status, 403)
-    const guestPayment = makeBrowser(createOrderHandler(db, { origin }))
-    const result = await guestPayment.call('/api/payments/create', { customer: { address: 'Test address' } })
+    const guestOrders = makeBrowser(createOrderHandler(db, { origin }))
+    const result = await guestOrders.call('/api/orders')
     assert.equal(result.status, 401)
     assert.equal(result.body.code, 'SESSION_REQUIRED')
   })

@@ -117,7 +117,7 @@ export default function CustomerAuth({ onAuthenticated, checkout = false }) {
 
   return <section className="checkout-section customer-auth" ref={formArea}>
     <h2 id="auth-dialog-heading">{headings[purpose]}</h2>
-    {checkout && step === 'email' && !notice && <p>Sign in or create an account to continue to delivery.</p>}
+    {checkout && step === 'email' && !notice && <p>Use your account to keep this purchase in your order history.</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
     {step === 'email' ? <form className="form-grid" onSubmit={submitEmail}>

@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { charge, requestSource } from '../auth/rate-limits.js'
 import { checkoutSession } from '../auth/sessions.js'
 import { transaction } from '../db/pool.js'
-import { isUuid, RequestError } from '../http.js'
+import { isUuid, readEmail, RequestError } from '../http.js'
 import { buildQuote, normalizeItems, publicQuote } from '../quote.js'
 
-export const sessionRequired = () => new RequestError(401, 'Sign in to continue to delivery and payment.', { code: 'SESSION_REQUIRED' })
+export const sessionRequired = () => new RequestError(401, 'Your checkout session is unavailable.', { code: 'SESSION_REQUIRED' })
 
 function deliveryDetails(customer) {
   const { name, address, phone, pincode } = customer ?? {}
@@ -27,10 +28,10 @@ export async function prepareOrder(db, req, input, paymentMode) {
   }
   const items = normalizeItems(input.items)
   const delivery = deliveryDetails(input.customer)
-  const fingerprint = createHash('sha256').update(JSON.stringify([
+  const request = [
     [...items].sort((a, b) => String(a.skuId ?? a.id).localeCompare(String(b.skuId ?? b.id))),
     input.quoteKey, input.totalPaise, delivery,
-  ])).digest()
+  ]
 
   return transaction(db, async client => {
     const session = await checkoutSession(client, req, { lock: true })
@@ -40,6 +41,13 @@ export async function prepareOrder(db, req, input, paymentMode) {
       FROM orders o JOIN payment_orders p ON p.order_id = o.id
       WHERE o.checkout_session_id = $1 AND o.idempotency_key = $2
     `, [session.session_id, key])
+    const isGuestOrder = existing ? existing.customer_id === null : session.customer_id === null
+    const receiptEmail = isGuestOrder ? readEmail(input.customer?.email) : session.email
+    if (!receiptEmail) {
+      throw new RequestError(400, 'Enter a valid email address for your order confirmation.', { code: 'RECEIPT_EMAIL_REQUIRED' })
+    }
+    if (isGuestOrder) request.push(receiptEmail)
+    const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest()
     if (existing) {
       if (existing.payment_mode !== paymentMode) {
         throw new RequestError(409, 'Payment mode changed. Start a new checkout.', { code: 'IDEMPOTENCY_CONFLICT' })
@@ -48,6 +56,12 @@ export async function prepareOrder(db, req, input, paymentMode) {
         throw new RequestError(409, 'This payment request was already used for different checkout details.', { code: 'IDEMPOTENCY_CONFLICT' })
       }
       return { order: existing, fresh: false }
+    }
+
+    if (isGuestOrder) {
+      const sourceWait = await charge(client, 'guest-orders-source', requestSource(req), 20, 15 * 60)
+      const sessionWait = sourceWait || await charge(client, 'guest-orders-session', String(session.session_id), 5, 15 * 60)
+      if (sessionWait) throw new RequestError(429, 'Too many checkout attempts. Please wait and try again.', { retryAfter: sessionWait })
     }
 
     // Fail before creating a gateway order if the confirmation outbox migration is missing.
@@ -67,7 +81,7 @@ export async function prepareOrder(db, req, input, paymentMode) {
       VALUES ($1, $2, $3, $4, $5, now() + interval '15 minutes', $6, $7, $8, $9, $10, $11, $12, $13)
       RETURNING *
     `, [reference, session.customer_id, session.session_id, key, fingerprint, quote.subtotalPaise, quote.shippingPaise,
-      quote.totalPaise, delivery.name, delivery.phone, delivery.address, delivery.pincode, session.email])
+      quote.totalPaise, delivery.name, delivery.phone, delivery.address, delivery.pincode, receiptEmail])
     for (const line of quote.lines) {
       const { row, qty, unitPaise, unitMrpPaise, name, size } = line
       const { rows: [snapshot] } = await client.query(`

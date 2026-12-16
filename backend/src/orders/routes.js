@@ -1,4 +1,6 @@
-import { checkoutSession } from '../auth/sessions.js'
+import { charge, requestSource } from '../auth/rate-limits.js'
+import { checkoutSession, extendGuestCheckout, newGuestCheckout } from '../auth/sessions.js'
+import { transaction } from '../db/pool.js'
 import { isUuid, jsonBody, rawBody, RequestError, sendError, sendJson } from '../http.js'
 import { isProviderOrder, isProviderPayment, validSignature } from '../payments/gateway.js'
 import { attachGatewayOrder, orderDetails, settlePayment } from '../payments/settle.js'
@@ -48,6 +50,20 @@ function replyWithOrder(res, order, gateway, summary) {
   })
 }
 
+async function establishCheckoutSession(db, req) {
+  return transaction(db, async client => {
+    const session = await checkoutSession(client, req, { lock: true })
+    if (session) {
+      return session.customer_id === null && session.renew_checkout
+        ? extendGuestCheckout(client, req, session.session_id)
+        : null
+    }
+    const retryAfter = await charge(client, 'guest-checkout-source', requestSource(req), 30, 15 * 60)
+    if (retryAfter) throw new RequestError(429, 'Too many checkout attempts. Please wait and try again.', { retryAfter })
+    return (await newGuestCheckout(client)).cookie
+  })
+}
+
 export function createOrderHandler(db, {
   gateway,
   webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET,
@@ -62,16 +78,18 @@ export function createOrderHandler(db, {
         return sendJson(res, 200, { ok: true })
       }
 
-      const session = await checkoutSession(db, req)
-      if (!session) throw sessionRequired()
       if (path === '/api/orders') {
         if (req.method !== 'GET') throw new RequestError(405, 'Use GET.')
+        const session = await checkoutSession(db, req)
+        if (!session?.customer_id) throw new RequestError(401, 'Sign in to view your account orders.', { code: 'SESSION_REQUIRED' })
         return sendJson(res, 200, await orderHistory(db, { customerId: session.customer_id, offset: pageOffset(req) }))
       }
       if (path.startsWith('/api/orders/')) {
         if (req.method !== 'GET') throw new RequestError(405, 'Use GET.')
+        const session = await checkoutSession(db, req)
+        if (!session) throw sessionRequired()
         const id = path.slice('/api/orders/'.length)
-        const order = isUuid(id) && await orderDetails(db, 'publicId', id, session.customer_id)
+        const order = isUuid(id) && await orderDetails(db, 'publicId', id, session)
         if (!order) throw new RequestError(404, 'Order not found.')
         if (order.status !== 'paid') return replyWithOrder(res, order, gateway)
 
@@ -97,6 +115,12 @@ export function createOrderHandler(db, {
       if (!gateway) throw new RequestError(503, 'Online payments are temporarily unavailable.')
       const input = await jsonBody(req)
 
+      if (path === '/api/checkout/session') {
+        const cookie = await establishCheckoutSession(db, req)
+        if (cookie) res.setHeader('Set-Cookie', cookie)
+        return sendJson(res, 200, { ok: true })
+      }
+
       if (path === '/api/payments/create') {
         const { order, fresh } = await prepareOrder(db, req, input, gateway.mode)
         if (!fresh) return replyWithOrder(res, await orderDetails(db, 'id', order.id), gateway)
@@ -116,7 +140,9 @@ export function createOrderHandler(db, {
       if (!isUuid(input.receipt) || !isProviderPayment(input.paymentId)) {
         throw new RequestError(400, 'Invalid payment reference.')
       }
-      const order = await orderDetails(db, 'publicId', input.receipt, session.customer_id)
+      const session = await checkoutSession(db, req)
+      if (!session) throw sessionRequired()
+      const order = await orderDetails(db, 'publicId', input.receipt, session)
       if (!order) throw new RequestError(404, 'Order not found.')
       if (order.payment_mode !== gateway.mode) throw new RequestError(409, 'This order uses a different payment mode.')
       if (input.razorpayOrderId !== undefined &&

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { admin } from '../src/admin.js'
-import { newGuest, signIn } from '../src/auth/sessions.js'
+import { currentCustomer, newGuest, signIn } from '../src/auth/sessions.js'
 import { editSku } from '../src/catalog.js'
 import { initializeCatalog } from '../src/catalog-seed.js'
 import { createOrderHandler } from '../src/orders/routes.js'
@@ -42,6 +42,7 @@ function call(handler, path, { cookie, data, raw, headers = {}, method = 'POST' 
 test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
   const db = await database(t)
   await db.query(await readFile(new URL('../migrations/003_create_commerce_schema.sql', import.meta.url), 'utf8'))
+  await db.query(await readFile(new URL('../migrations/004_create_customer_auth.sql', import.meta.url), 'utf8'))
   const outboxMigration = await readFile(new URL('../migrations/005_add_order_confirmation_outbox.sql', import.meta.url), 'utf8')
   await db.query(outboxMigration)
   await db.query(outboxMigration)
@@ -416,6 +417,79 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
       assert.equal(customerOrder.paymentMode, undefined)
       assert.ok(!(await getHistory(second)).data.items.some(order => order.reference === liveOrder.receipt))
     })
+  })
+
+  await t.test('lets guests pay and receive a receipt while keeping orders private to the checkout session', async () => {
+    const { reserved } = await inventory()
+    await editSku(db, email, 'inventory', { skuId: sku.public_id, quantity: reserved + 1, inStock: true })
+    const start = (cookie, headers) => call(handler, '/api/checkout/session', { cookie, headers, data: {} })
+    assert.equal((await start(undefined, { origin: 'https://other.example' })).status, 403)
+    assert.equal((await start(first)).headers['Set-Cookie'], undefined)
+    const started = await start()
+    assert.equal(started.status, 200)
+    assert.match(started.headers['Set-Cookie'], /HttpOnly; SameSite=Lax; Max-Age=604800/)
+    const guestCookie = started.headers['Set-Cookie'].split(';')[0]
+    const authGuest = await newGuest(db)
+    const otherCookie = authGuest.cookie.split(';')[0]
+    const extended = await start(otherCookie)
+    assert.equal(extended.headers['Set-Cookie'].split(';')[0], otherCookie)
+    assert.match(extended.headers['Set-Cookie'], /Max-Age=604800/)
+    assert.equal((await start(guestCookie)).headers['Set-Cookie'], undefined)
+    assert.equal(await currentCustomer(db, { headers: { cookie: guestCookie } }), null)
+    assert.equal((await call(handler, '/api/orders', { cookie: guestCookie, method: 'GET' })).status, 401)
+
+    const accepted = await quote()
+    const key = randomUUID()
+    assert.equal((await create(guestCookie, accepted, key)).data.code, 'RECEIPT_EMAIL_REQUIRED')
+    const guestInput = { ...accepted, customer: { ...delivery, email: ' First@Example.com ' } }
+    const placed = await create(guestCookie, guestInput, key)
+    assert.equal(placed.status, 200)
+    const { receipt, orderId } = placed.data
+    assert.equal((await create(guestCookie, guestInput, key)).data.orderId, orderId)
+    const changed = { ...guestInput, customer: { ...guestInput.customer, email: 'second@example.com' } }
+    assert.equal((await create(guestCookie, changed, key)).data.code, 'IDEMPOTENCY_CONFLICT')
+    assert.equal((await getOrder(guestCookie, receipt)).data.status, 'pending')
+    assert.equal((await getOrder(otherCookie, receipt)).status, 404)
+    assert.equal((await getOrder(first, receipt)).status, 404)
+    assert.equal((await getOrder(undefined, receipt)).status, 401)
+
+    const payment = { id: 'pay_Guest', order_id: orderId, amount: accepted.totalPaise, currency: 'INR', status: 'captured' }
+    providerPayments.set(payment.id, payment)
+    const verify = cookie => call(handler, '/api/payments/verify', {
+      cookie,
+      data: { receipt, paymentId: payment.id, signature: sign(checkoutSecret, orderId + '|' + payment.id) },
+    })
+    assert.equal((await verify(otherCookie)).status, 404)
+    assert.equal((await verify(guestCookie)).data.paid, true)
+    assert.deepEqual(await inventory(), { on_hand: reserved, reserved })
+    assert.equal((await getOrder(guestCookie, receipt)).data.items[0].name, 'Lumevia')
+    const { rows: [guestOrder] } = await db.query(`
+      SELECT o.checkout_session_id, o.customer_id, e.recipient_email
+      FROM orders o JOIN email_outbox e ON e.order_id = o.id WHERE o.public_id = $1
+    `, [receipt])
+    assert.equal(guestOrder.customer_id, null)
+    assert.equal(guestOrder.recipient_email, 'first@example.com')
+    const messages = []
+    await runOrderEmailWorker(db, async message => {
+      if (message.text.includes(receipt)) messages.push(message)
+      return { accepted: [message.to], messageId: message.messageId }
+    })
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].to, 'first@example.com')
+
+    const { rows: [customer] } = await db.query("SELECT * FROM customers WHERE email = 'first@example.com'")
+    const rotated = await signIn(db, customer, guestOrder.checkout_session_id)
+    const rotatedCookie = rotated.cookie.split(';')[0]
+    assert.equal((await getOrder(guestCookie, receipt)).status, 401)
+    assert.equal((await getOrder(rotatedCookie, receipt)).data.paid, true)
+    assert.equal((await create(rotatedCookie, guestInput, key)).data.receipt, receipt)
+    const history = await call(handler, '/api/orders', { cookie: rotatedCookie, method: 'GET' })
+    assert.ok(history.data.items.every(order => order.reference !== receipt))
+    await db.query(`
+      UPDATE sessions SET created_at = now() - interval '2 seconds', expires_at = now() - interval '1 second'
+      WHERE id = $1
+    `, [guestOrder.checkout_session_id])
+    assert.equal((await getOrder(rotatedCookie, receipt)).status, 401)
   })
 })
 

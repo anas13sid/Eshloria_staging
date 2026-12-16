@@ -19,7 +19,7 @@ async function claim(db) {
 
 async function buildMessage(db, job) {
   const { rows: [order] } = await db.query(`
-    SELECT o.public_id, o.paid_at, o.total_paise, o.shipping_paise, o.recipient_name,
+    SELECT o.public_id, o.paid_at, o.total_paise, o.shipping_paise, o.recipient_name, o.customer_id IS NULL AS guest,
       (SELECT p.payment_mode FROM payment_orders p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS payment_mode
     FROM orders o WHERE o.id = $1 AND o.status = 'paid'
   `, [job.order_id])
