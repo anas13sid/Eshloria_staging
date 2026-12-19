@@ -16,7 +16,13 @@ function store(key, value) {
 }
 
 export const currentOrderReference = () => stored(checkoutReference)
-export const rememberOrder = reference => store(checkoutReference, reference)
+const submittedKey = 'eshloria_payment_submitted'
+export const markSubmitted = reference => store(submittedKey, reference)
+export const wasSubmitted = reference => Boolean(reference && stored(submittedKey) === reference)
+export function rememberOrder(reference) {
+  if (!reference) markSubmitted(null)
+  store(checkoutReference, reference)
+}
 export const forgetCheckoutAttempt = () => store(checkoutAttempt, null)
 
 export function checkoutAttemptKey(quoteKey) {
@@ -26,4 +32,26 @@ export function checkoutAttemptKey(quoteKey) {
   const key = crypto.randomUUID()
   store(checkoutAttempt, prefix + key)
   return key
+}
+
+const draftKey = 'eshloria_checkout_draft'
+export const clearDraft = () => store(draftKey, null)
+
+export function readDraft(account) {
+  if (account === undefined) return {}
+  try {
+    const saved = JSON.parse(stored(draftKey))
+    if (saved?.owner === (account?.id ?? null)) return saved.fields
+  } catch { /* Ignore invalid browser data. */ }
+  return {}
+}
+
+export function saveDraft(account, form) {
+  if (account === undefined) return
+  const data = new FormData(form)
+  const fields = {}
+  for (const key of ['email', 'name', 'phone', 'pincode', 'state', 'district', 'postOffice', 'city', 'house', 'locality']) {
+    if (data.has(key)) fields[key] = data.get(key)
+  }
+  store(draftKey, JSON.stringify({ owner: account?.id ?? null, fields }))
 }

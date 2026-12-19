@@ -4,7 +4,7 @@ import { checkoutSession, extendGuestCheckout, newGuestCheckout } from '../auth/
 import { transaction } from '../db/pool.js'
 import { isUuid, jsonBody, rawBody, RequestError, sendError, sendJson } from '../http.js'
 import { isProviderOrder, isProviderPayment, validSignature } from '../payments/gateway.js'
-import { attachGatewayOrder, orderDetails, settlePayment } from '../payments/settle.js'
+import { cancelUnpaidOrder, attachGatewayOrder, orderDetails, settlePayment } from '../payments/settle.js'
 import { prepareOrder, sessionRequired } from './createOrder.js'
 import { orderHistory, pageOffset } from './history.js'
 
@@ -94,6 +94,19 @@ export function createOrderHandler(db, {
         const session = await checkoutSession(db, req)
         if (!session?.customer_id) throw new RequestError(401, 'Sign in to view your account orders.', { code: 'SESSION_REQUIRED' })
         return sendJson(res, 200, await orderHistory(db, { customerId: session.customer_id, offset: pageOffset(req) }))
+      }
+      const cancellation = path.match(/^\/api\/orders\/([^/]+)\/cancel$/)
+      if (cancellation) {
+        if (req.method !== 'POST') throw new RequestError(405, 'Use POST.')
+        if (!origin || req.headers.origin !== origin) throw new RequestError(403, 'Request origin is not allowed.')
+        const session = await checkoutSession(db, req)
+        if (!session) throw sessionRequired()
+        const order = isUuid(cancellation[1]) && await orderDetails(db, 'publicId', cancellation[1], session)
+        if (!order) throw new RequestError(404, 'Order not found.')
+        if (!gateway) throw new RequestError(503, 'Payment verification unavailable.')
+        const current = await cancelUnpaidOrder(db, gateway, order)
+        return sendJson(res, 200, { receipt: current.public_id, status: current.status,
+          amount: Number(current.total_paise), paymentModeChanged: current.payment_mode !== gateway.mode })
       }
       if (path.startsWith('/api/orders/')) {
         if (req.method !== 'GET') throw new RequestError(405, 'Use GET.')

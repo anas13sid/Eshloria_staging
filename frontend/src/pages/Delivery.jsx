@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { get } from '../api/post.js'
 
-export function Delivery() {
-  const [pin, setPin] = useState('')
+export function Delivery({ draft }) {
+  const [pin, setPin] = useState(draft.pincode ?? '')
   const [rows, setRows] = useState([])
   const [status, setStatus] = useState('')
-  const [selection, setSelection] = useState({})
+  const [selection, setSelection] = useState(draft)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     if (!/^[1-9]\d{5}$/.test(pin)) return
@@ -38,7 +38,7 @@ export function Delivery() {
     {['state', 'district', 'postOffice'].map(key => {
       const label = key === 'postOffice' ? 'Post office' : key
       const options = [...new Set(matches.map(row => row[key]))].sort()
-      const value = options.length === 1 ? options[0] : selection[key] || ''
+      const value = options.length === 1 ? options[0] : (options.includes(selection[key]) ? selection[key] : '')
       const previous = { ...chosen }
       chosen[key] = value
       matches = matches.filter(row => row[key] === value)
@@ -53,13 +53,13 @@ export function Delivery() {
       {status.startsWith('Could') && <button type="button" onClick={() => setRetry(n => n + 1)}> Retry</button>}
     </small>
     <label className="field field--full"><span>City / village</span>
-      <input type="text" required name="city" autoComplete="address-level2" maxLength={100} pattern=".*\p{L}.*" title="Enter your city or village" />
+      <input type="text" required name="city" defaultValue={draft.city} autoComplete="address-level2" maxLength={100} pattern=".*\p{L}.*" title="Enter your city or village" />
     </label>
     <label className="field field--full"><span>House / flat number</span>
-      <input type="text" required name="house" pattern=".*[0-9].*" title="Include your house or flat number" autoComplete="address-line1" maxLength={150} placeholder="Flat 302, Rose Apartments" />
+      <input type="text" required name="house" defaultValue={draft.house} pattern=".*[0-9].*" title="Include your house or flat number" autoComplete="address-line1" maxLength={150} placeholder="Flat 302, Rose Apartments" />
     </label>
     <label className="field field--full"><span>Street and locality</span>
-      <input type="text" required name="locality" autoComplete="address-line2" minLength={3} maxLength={150} placeholder="Park Road, Civil Lines" />
+      <input type="text" required name="locality" defaultValue={draft.locality} autoComplete="address-line2" minLength={3} maxLength={150} placeholder="Park Road, Civil Lines" />
     </label>
   </fieldset>
 }

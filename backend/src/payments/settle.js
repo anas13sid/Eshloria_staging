@@ -74,6 +74,30 @@ async function closeOrder(client, order, status, stockState) {
   await client.query("UPDATE payment_orders SET state = 'closed', updated_at = now() WHERE id = $1", [order.payment_order_id])
 }
 
+export async function cancelUnpaidOrder(db, gateway, snapshot) {
+  const id = snapshot.provider_order_ref
+  if (snapshot.status !== 'pending' || snapshot.payment_mode !== gateway.mode ||
+      snapshot.gateway_state !== 'open' || !isProviderOrder(id)) return snapshot
+
+  // Keep network calls outside the stock transaction. A later capture needs review.
+  const payments = await gateway.listPayments(id)
+  for (const payment of payments) await settlePayment(db, snapshot, payment)
+  const provider = await gateway.getOrder(id)
+  const unpaid = provider?.id === id && provider.amount === Number(snapshot.total_paise) &&
+    provider.currency === snapshot.currency && provider.amount_paid === 0 &&
+    ['created', 'attempted'].includes(provider.status) &&
+    payments.every(payment => payment.status === 'failed')
+
+  return transaction(db, async client => {
+    const order = await lockOrder(client, snapshot.id)
+    if (!unpaid || order.status !== 'pending' || order.payment_authorized ||
+        order.provider_order_ref !== id || order.gateway_state !== 'open') return order
+    await moveStock(client, await lockedInventory(client, order.id), 'release', true)
+    await closeOrder(client, order, 'cancelled', 'released')
+    return orderDetails(client, 'id', order.id)
+  })
+}
+
 export async function expireOrder(db, snapshot) {
   return transaction(db, async client => {
     const order = await lockOrder(client, snapshot.id)
@@ -108,6 +132,8 @@ export async function settlePayment(db, snapshot, payment) {
     if (payment.status === 'captured') {
       if (order.status === 'paid') {
         reviewReason = 'additional_capture'
+      } else if (order.status === 'cancelled') {
+        reviewReason = 'capture_after_cancellation'
       } else if (payment.amount !== Number(order.total_paise) || payment.currency !== order.currency) {
         reviewReason = 'amount_or_currency_mismatch'
       } else if (order.status === 'payment_review') {

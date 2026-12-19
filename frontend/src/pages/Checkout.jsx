@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { Delivery, SecurityCheck } from './Delivery.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { get, post } from '../api/post.js'
-import { checkoutAttemptKey, currentOrderReference, forgetCheckoutAttempt, rememberOrder } from '../api/orders.js'
+import { markSubmitted, wasSubmitted, clearDraft, readDraft, saveDraft, checkoutAttemptKey, currentOrderReference, forgetCheckoutAttempt, rememberOrder } from '../api/orders.js'
 import { useCustomer } from '../CustomerSession.jsx'
 import { price, whatsappUrl } from '../store.jsx'
 import { useStorefrontNavigate } from '../navigation.jsx'
@@ -95,45 +95,55 @@ const paymentFailureMessages = new Map([
   ['payment_cancelled', 'The payment was cancelled.'],
 ])
 
-export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChange }) {
+export default function Checkout({ updating, onLockChange, quote, restored, resumeOrder, onStartOver, onQuoteChange }) {
   const navigate = useStorefrontNavigate()
-  const { customer: account, setCustomer, openAuth } = useCustomer()
+  const { customer: account, setCustomer, openAuth, error: sessionError, retry: retrySession } = useCustomer()
   const [savedOrder, setSavedOrder] = useState(() => resumeOrder ?? currentOrderReference())
   const [order, setOrder] = useState(null)
   const [message, setMessage] = useState('')
   const [captcha, setCaptcha] = useState('')
   const [challenge, resetChallenge] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [submitted, setSubmitted] = useState(false)
+  const [submitted, setSubmitted] = useState(() => wasSubmitted(savedOrder))
   const [detailsUnavailable, setDetailsUnavailable] = useState(false)
   const lock = useRef(false)
   const paymentAttempt = useRef(null)
   const orderReference = order?.receipt ?? savedOrder
   const isPending = orderReference && (!order || (order.status === 'pending' && !order.paymentModeChanged))
   const accountId = account?.id
+  const draft = readDraft(account)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    onLockChange?.(busy || Boolean(orderReference))
+  }, [busy, orderReference, onLockChange])
 
   useEffect(() => {
     if (order?.status !== 'paid') return
+    clearDraft()
     rememberOrder(null)
     forgetCheckoutAttempt()
     navigate('/thank-you?order=' + encodeURIComponent(order.receipt), { replace: true })
   }, [navigate, order])
 
   useEffect(() => {
-    if (!isPending) return
+    if (!isPending || busy) return
     const controller = new AbortController()
     let timer
     async function refresh() {
       try {
-        const current = await get('/api/orders/' + orderReference, controller.signal)
-        if (!controller.signal.aborted) {
-          setOrder(previous => previous?.status === 'paid' ? previous : current)
-          setDetailsUnavailable(false)
-          if (current.status !== 'pending') {
-            setMessage('')
-            return
-          }
+        const path = '/api/orders/' + orderReference
+        const current = submitted
+          ? await get(path, controller.signal)
+          : await post(path + '/cancel', {})
+        if (controller.signal.aborted) return
+        if (['cancelled', 'expired'].includes(current.status)) {
+          startOver()
+          return
         }
+        setOrder(current)
+        setDetailsUnavailable(false)
+        setMessage('')
+        if (current.status !== 'pending' || current.paymentModeChanged) return
       } catch (error) {
         if (controller.signal.aborted) return
         if (error.status === 401 || error.status === 404) {
@@ -150,7 +160,7 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
       controller.abort()
       clearTimeout(timer)
     }
-  }, [accountId, isPending, orderReference])
+  }, [accountId, isPending, orderReference, busy, submitted, retry])
 
   function handleError(error) {
     if (error.code === 'RECEIPT_EMAIL_REQUIRED' && account) setCustomer(null)
@@ -168,6 +178,7 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
   }
 
   async function verify(receipt, result) {
+    markSubmitted(receipt)
     setSubmitted(true)
     setMessage('')
     try {
@@ -186,7 +197,7 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
 
   async function openPayment(payment, customer) {
     await loadCheckout()
-    let receivedSuccess = false
+    let finished = false
     const checkout = new window.Razorpay({
       key: payment.key,
       order_id: payment.orderId,
@@ -194,14 +205,19 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
       currency: 'INR',
       name: 'Eshloria',
       ...(customer ? { prefill: { name: customer.name, contact: customer.phone } } : {}),
-      modal: { ondismiss: release },
+      modal: { ondismiss() {
+        if (finished) return
+        finished = true
+        release()
+      } },
       handler(result) {
-        receivedSuccess = true
+        if (finished) return
+        finished = true
         verify(payment.receipt, result)
       },
     })
     checkout.on('payment.failed', response => {
-      if (receivedSuccess) return
+      if (finished) return
       const reason = paymentFailureMessages.get(response?.error?.reason)
       setMessage((reason ?? 'Payment didn’t go through.') + ' You can retry with the same order.')
     })
@@ -210,13 +226,14 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
 
   async function submit(event) {
     event.preventDefault()
-    if (lock.current || !captcha) return
+    if (updating || lock.current || !captcha) return
     lock.current = true
     setBusy(true)
     setMessage('')
+    saveDraft(account, event.currentTarget)
     const customer = Object.fromEntries(new FormData(event.currentTarget))
     try {
-      paymentAttempt.current ??= checkoutAttemptKey(quote.quoteKey)
+      paymentAttempt.current = checkoutAttemptKey(quote.quoteKey)
       await post('/api/checkout/session', {})
       const created = await post('/api/payments/create', {
         items: quote.lines.map(({ skuId, qty }) => ({ skuId, qty })),
@@ -236,26 +253,12 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
     }
   }
 
-  async function resumePayment() {
-    if (lock.current) return
-    lock.current = true
-    setBusy(true)
-    setMessage('')
-    try {
-      const current = await get('/api/orders/' + orderReference)
-      setOrder(current)
-      if (current.orderId) await openPayment(current)
-      else release()
-    } catch (error) {
-      release()
-      handleError(error)
-    }
-  }
-
   function startOver() {
     rememberOrder(null)
     forgetCheckoutAttempt()
     paymentAttempt.current = null
+    setCaptcha('')
+    resetChallenge(n => n + 1)
     setSavedOrder(null)
     setOrder(null)
     setSubmitted(false)
@@ -273,31 +276,35 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
         order ? paymentStatus[order.status] : 'Checking payment status…'}</p>
       <p>Order reference {orderReference}</p>
       {order && <p>Order total {price(order.amount / 100)}</p>}
-      {!detailsUnavailable && isPending && order?.orderId && !submitted && <button type="button" className="btn btn--gold"
-        disabled={busy} onClick={resumePayment}>Continue to Razorpay</button>}
+      {!detailsUnavailable && isPending && !busy && <button type="button" className="btn btn--outline"
+        onClick={() => setRetry(n => n + 1)}>Check payment again</button>}
       {detailsUnavailable && <button type="button" className="btn btn--outline" disabled={busy} aria-haspopup="dialog"
         onClick={event => openAuth({ checkout: true, trigger: event.currentTarget })}>Sign in for an account order</button>}
       {(detailsUnavailable || order?.paymentModeChanged || ['expired', 'cancelled'].includes(order?.status)) &&
         <button type="button" className="btn btn--outline" disabled={busy} onClick={startOver}>Return to checkout</button>}
     </> : <>
-      {account ? <p>Confirmation goes to {account.email}.</p> : createPortal(
+      {account === undefined ? <p role="status">{sessionError ?
+        <button type="button" onClick={retrySession}>Retry session check</button> : 'Checking your session…'}</p> :
+        account ? <p>Confirmation goes to {account.email}.</p> : createPortal(
         <button id="checkout-sign-in" type="button" disabled={busy} aria-haspopup="dialog"
           onClick={event => openAuth({ checkout: true, trigger: event.currentTarget })}>Sign in or register</button>,
         document.getElementById('checkout-account')
       )}
-      <form className="form-grid" onSubmit={submit}>
-        {!account && <Field label="Email for order confirmation" name="email" type="email" autoComplete="email" required maxLength={254}
+      {restored && <p role="status">Payment was not completed. You can edit your details and try again.</p>}
+      <form key={accountId ?? (account === undefined ? 'loading' : 'guest')} className="form-grid"
+        onChange={event => saveDraft(account, event.currentTarget)} onSubmit={submit}>
+        {!account && <Field label="Email for order confirmation" name="email" defaultValue={draft.email} type="email" autoComplete="email" required maxLength={254}
           pattern="[^@]+@[^@]+\.[^@.]+"
           errorMessage="Enter a valid email address, like name@example.com." />}
-        <Field label="Full name" name="name" required minLength={2} maxLength={500} autoComplete="name"
+        <Field label="Full name" name="name" defaultValue={draft.name} required minLength={2} maxLength={500} autoComplete="name"
           pattern="(?=.*\p{L}.*\p{L})[\p{L}\p{M} .’'\-]+"
           errorMessage="Enter your name using at least two letters and no numbers." />
-        <Field label="Delivery mobile number" name="phone" type="tel" autoComplete="tel-national" required
+        <Field label="Delivery mobile number" name="phone" defaultValue={draft.phone} type="tel" autoComplete="tel-national" required
           pattern="[6-9][0-9]{9}" inputMode="numeric"
           errorMessage="Enter 10 digits starting with 6, 7, 8 or 9, without +91." />
-        <Delivery />
+        <Delivery draft={draft} />
         <SecurityCheck key={challenge} onToken={setCaptcha} />
-        <button className="btn btn--gold" disabled={busy || !captcha}>Pay {price(quote.totalPaise / 100)} with Razorpay</button>
+        <button className="btn btn--gold" disabled={updating || busy || !captcha || account === undefined}>Pay {price(quote.totalPaise / 100)} with Razorpay</button>
       </form>
     </>}
     {message && <p role="alert">{message}</p>}

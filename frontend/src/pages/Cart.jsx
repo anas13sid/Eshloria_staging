@@ -64,11 +64,13 @@ export function CartPage() {
 
 export function CheckoutPage() {
   const { items, count, ready } = useCart()
+  const [returned, setReturned] = useState(false)
   const [resumeOrder, setResumeOrder] = useState(() => typeof window === 'undefined' ? null : currentOrderReference())
 
   function startOver() {
     rememberOrder(null)
     forgetCheckoutAttempt()
+    setReturned(true)
     setResumeOrder(null)
   }
 
@@ -79,38 +81,68 @@ export function CheckoutPage() {
         <span id="checkout-account" />
         <a className="link-underline" id="checkout-back-to-bag" href="/cart">Back to bag</a>
       </div>
+      {returned && <p role="status">Payment was not completed. You can edit your details and try again.</p>}
       {resumeOrder ? <Checkout resumeOrder={resumeOrder} onStartOver={startOver} />
         : !ready ? <p role="status">Loading your bag…</p> : !count ?
         <div className="cart-empty"><h2>Your bag is empty</h2><a className="btn btn--gold" href="/shop">Start shopping</a></div>
-        : <QuotedCheckout key={JSON.stringify(items)} items={items} count={count} paymentPage />}
+        : <QuotedCheckout items={items} count={count} paymentPage />}
     </div>
   </main>
 }
 
 function QuotedCheckout({ items, count, paymentPage = false }) {
+  const { setQty } = useCart()
   const [quote, setQuote] = useState(null)
+  // Older bags lack SKU UUIDs and older quote responses omit requestIndex.
+  const needsCatalog = paymentPage && items.length > 1 && quote?.lines.some(line =>
+    line.requestIndex == null && !items.some(item => item.skuId === line.skuId))
+  const { catalog, status: catalogStatus, retry: retryCatalog } = useCatalog(needsCatalog)
+  const [change, setChange] = useState(null)
+  const [quantityError, setQuantityError] = useState('')
+  const [locked, setLocked] = useState(false)
+  const bagKey = JSON.stringify(items)
+  const [confirmed, setConfirmed] = useState(null)
+  const updating = !!change || confirmed !== bagKey
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const [restored, setRestored] = useState(false)
   useEffect(() => {
+    if (change && change.items !== items) {
+      setChange(null)
+      return
+    }
+    if (!change && confirmed === bagKey && quote) return
+    const proposed = change ? items.map(item => item.id === change.id ? { ...item, qty: change.qty } : item) : items
     const controller = new AbortController()
     async function load() {
       try {
         const response = await fetch('/api/quote', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: items.map(({ skuId, id, qty }) => skuId ? { skuId, qty } : { id, qty }) }),
+          body: JSON.stringify({ items: proposed.map(({ skuId, id, qty }) => skuId ? { skuId, qty } : { id, qty }) }),
           signal: controller.signal,
         })
         const result = await response.json()
         if (!response.ok) throw new Error(result.error || 'Quote unavailable')
-        if (!controller.signal.aborted) setQuote(result)
+        if (controller.signal.aborted) return
+        setQuote(result)
+        setConfirmed(JSON.stringify(proposed))
+        setQuantityError('')
+        if (change) {
+          setQty(change.id, change.qty)
+          setChange(null)
+        }
       } catch (cause) {
-        if (!controller.signal.aborted) setError(cause.message)
+        if (controller.signal.aborted) return
+        if (change) {
+          setQuantityError(cause.message + ' Quantity unchanged.')
+          setChange(null)
+        } else setError(cause.message)
       }
     }
     load()
     return () => controller.abort()
-  }, [items, attempt])
+  }, [items, attempt, change])
   if (error) return <aside><p role="alert">Couldn’t confirm your total. {error}</p>
     <button className="btn btn--outline" onClick={() => { setError(''); setAttempt(value => value + 1) }}>Try again</button></aside>
   if (!quote) return <p role="status">Confirming your total…</p>
@@ -122,11 +154,27 @@ function QuotedCheckout({ items, count, paymentPage = false }) {
             <div className="summary-card">
               <h2>Order Summary</h2>
               {paymentPage && <ul className="checkout-products" aria-label="Products in your order">
-                {quote.lines.map(line => <li key={line.skuId}>
-                  <div><strong>{line.name}</strong><p>{line.size} · Qty {line.qty}</p></div>
+                {quote.lines.map(line => {
+                  const product = catalog.find(product => product.skuId === line.skuId)
+                  const item = items.find(entry => entry.skuId === line.skuId)
+                    ?? (items.length === 1 && quote.lines.length === 1 ? items[0] : undefined)
+                    ?? items.find(entry => !entry.skuId && entry.id === product?.id)
+                    ?? items[line.requestIndex]
+                  return <li key={line.skuId}>
+                  <div><strong>{line.name}</strong><p>{line.size}</p>
+                    <Quantity value={line.qty} label={line.name + ' ' + line.size + ' quantity'}
+                      disabled={locked || updating || !item}
+                      onChange={qty => setChange({ items, id: item.id, qty })} />
+                  </div>
                   <span>{price(line.amountPaise / 100)}</span>
-                </li>)}
+                </li>})}
               </ul>}
+              {needsCatalog && catalogStatus === 'error' && <button type="button" onClick={retryCatalog}>
+                Retry loading quantity controls
+              </button>}
+              {locked && <small>Finish or close payment to edit quantities.</small>}
+              {updating && <p role="status">Updating total…</p>}
+              {quantityError && <p role="alert">{quantityError}</p>}
               {mrp > subtotal && <>
                 <SummaryRow label="MRP total" variant="mrp">{price(mrp)}</SummaryRow>
                 <SummaryRow label="Launch discount" variant="discount">−{price(mrp - subtotal)}</SummaryRow>
@@ -135,8 +183,8 @@ function QuotedCheckout({ items, count, paymentPage = false }) {
               <SummaryRow label="Shipping">{shipping ? price(shipping) : <span className="free-tag">FREE</span>}</SummaryRow>
               <SummaryRow label="Total" variant="total">{price(total)}</SummaryRow>
             </div>
-            {paymentPage ? <Checkout quote={quote} onQuoteChange={setQuote}
-              onStartOver={() => setAttempt(value => value + 1)} />
+            {paymentPage ? <Checkout updating={updating} onLockChange={setLocked} restored={restored} quote={quote} onQuoteChange={setQuote}
+              onStartOver={() => { setLocked(false); setRestored(true); setQuote(null); setAttempt(value => value + 1) }} />
               : <a className="btn btn--gold btn--block" href="/checkout">Checkout</a>}
           </div>)
 }

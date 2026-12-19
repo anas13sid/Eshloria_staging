@@ -3378,3 +3378,7 @@ body:has(.auth-dialog[open]) { overflow: hidden; }
 }
 
 .delivery-grid .field--full:last-child { grid-column: 1 / -1; }
+
+.checkout-products .qty { margin-top: .375rem; background: var(--surface-2); }
+.checkout-products .qty button { width: 40px; height: 40px; color: inherit; }
+.checkout-products .qty output { width: 32px; }

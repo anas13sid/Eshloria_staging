@@ -1,3 +1,4 @@
+import { clearDraft } from './orders.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 export async function authRequest(path, input, signal) {
@@ -26,6 +27,7 @@ export function useCustomerSession() {
   const setCustomer = useCallback(value => {
     lookup.current?.abort()
     setError('')
+    clearDraft()
     updateCustomer(value)
   }, [])
 

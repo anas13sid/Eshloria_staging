@@ -91,7 +91,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
     verifyCheckout: (id, payment, signature) => validSignature(checkoutSecret, id + '|' + payment, signature),
     async createOrder(order) {
       creates++
-      const provider = { id: 'order_Fixture' + creates, receipt: order.merchant_ref, amount: Number(order.total_paise), currency: 'INR', status: 'created' }
+      const provider = { id: 'order_Fixture' + creates, amount_paid: 0, receipt: order.merchant_ref, amount: Number(order.total_paise), currency: 'INR', status: 'created' }
       providerOrders.set(provider.id, provider)
       if (uncertain) throw new Error('Simulated gateway timeout after order creation')
       return provider
@@ -490,6 +490,46 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
       WHERE id = $1
     `, [guestOrder.checkout_session_id])
     assert.equal((await getOrder(rotatedCookie, receipt)).status, 401)
+  })
+  await t.test('summary quantity is repriced, persisted and sent to Razorpay', async () => {
+    await db.query('UPDATE inventory SET on_hand = reserved + 2 WHERE sku_id = $1', [sku.id])
+    const owner = await shopper('summary@example.com')
+    const two = [{ skuId: sku.public_id, qty: 2 }]
+    const { quoteKey, totalPaise, lines } = await buildQuote(db, two)
+    assert.equal(lines[0].requestIndex, 0)
+    const input = { items: two, quoteKey, totalPaise, customer: delivery }
+    assert.equal((await create(owner, { ...input, totalPaise: 1 })).status, 409)
+    const { receipt, orderId } = (await create(owner, input)).data
+    const { rows: [saved] } = await db.query(`
+      SELECT l.quantity, o.total_paise FROM orders o JOIN order_lines l ON l.order_id = o.id
+      WHERE o.public_id = $1`, [receipt])
+    assert.equal(saved.quantity, 2)
+    assert.equal(Number(saved.total_paise), totalPaise)
+    assert.equal(providerOrders.get(orderId).amount, totalPaise)
+    await call(handler, '/api/orders/' + receipt + '/cancel', { cookie: owner, data: {} })
+  })
+
+  await t.test('only the owner can cancel and a late capture goes to review', async () => {
+    await db.query('UPDATE inventory SET on_hand = reserved + 1 WHERE sku_id = $1', [sku.id])
+    const owner = await shopper('edit@example.com')
+    const before = await inventory()
+    const created = await create(owner, await quote())
+    const { receipt, orderId, amount } = created.data
+    const cancel = cookie => call(handler, '/api/orders/' + receipt + '/cancel', { cookie, data: {} })
+    assert.equal((await cancel(second)).status, 404)
+    assert.equal((await inventory()).reserved, before.reserved + 1)
+    providerOrders.get(orderId).amount_paid = amount
+    assert.equal((await cancel(owner)).data.status, 'pending')
+    providerOrders.get(orderId).amount_paid = 0
+    assert.equal((await cancel(owner)).data.status, 'cancelled')
+    assert.equal((await cancel(owner)).data.status, 'cancelled')
+    assert.deepEqual(await inventory(), before)
+    const payment = { id: 'pay_LateCancel', order_id: orderId, amount, currency: 'INR', status: 'captured' }
+    providerPayments.set(payment.id, payment)
+    const { settlePayment, orderDetails } = await import('../src/payments/settle.js')
+    await settlePayment(db, await orderDetails(db, 'providerId', orderId), payment)
+    assert.equal((await getOrder(owner, receipt)).data.status, 'payment_review')
+    assert.deepEqual(await inventory(), before)
   })
 })
 

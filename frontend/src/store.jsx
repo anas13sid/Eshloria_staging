@@ -61,7 +61,7 @@ export function CartProvider({ children }) {
     const { id, skuId } = product
     update(current => current.some(item => item.id === id)
       ? current.map(item => item.id === id ? { ...item, skuId: skuId ?? item.skuId, qty: Math.min(item.qty + qty, MAX_QTY) } : item)
-      : [...current, { id, qty: Math.min(qty, MAX_QTY) }])
+      : [...current, { id, skuId, qty: Math.min(qty, MAX_QTY) }])
     if (notify) {
       clearTimeout(timer.current)
       setNotice(`${product.name} added to your bag`)
@@ -73,7 +73,7 @@ export function CartProvider({ children }) {
     ready, items, add,
     count: items.reduce((sum, item) => sum + item.qty, 0),
     setQty: (id, qty) => update(current => current.map(item => item.id === id
-      ? { id, qty: Math.max(1, Math.min(qty, MAX_QTY)) } : item)),
+      ? { ...item, qty: Math.max(1, Math.min(qty, MAX_QTY)) } : item)),
     remove: id => update(current => current.filter(item => item.id !== id)),
     clear: () => update(() => []),
   }

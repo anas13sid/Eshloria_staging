@@ -21,7 +21,7 @@ export async function buildQuote(db, items, lock = false) {
     lock,
   })
   const seen = new Set()
-  const lines = items.map(item => {
+  const lines = items.map((item, requestIndex) => {
     const row = catalog.find(product => item.skuId ? product.sku_uuid === item.skuId : product.code === 'LEGACY-' + item.id)
     if (!row || !row.sale_enabled || row.on_hand - row.reserved < item.qty) {
       throw new RequestError(409, 'An item is unavailable at that quantity. Review your bag.')
@@ -34,7 +34,7 @@ export async function buildQuote(db, items, lock = false) {
     if (!Number.isSafeInteger(amountPaise) || (unitMrpPaise !== null && !Number.isSafeInteger(unitMrpPaise * item.qty))) {
       throw new RequestError(409, 'This item is unavailable for checkout.')
     }
-    return { row, skuId: row.sku_uuid, qty: item.qty, name: row.name, size: row.pack_label, unitPaise, unitMrpPaise, amountPaise }
+    return { row, requestIndex, skuId: row.sku_uuid, qty: item.qty, name: row.name, size: row.pack_label, unitPaise, unitMrpPaise, amountPaise }
   })
   lines.sort((a, b) => a.skuId.localeCompare(b.skuId))
   const subtotalPaise = lines.reduce((sum, line) => sum + line.amountPaise, 0)
