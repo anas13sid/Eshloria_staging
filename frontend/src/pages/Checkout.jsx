@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom'
+import { Delivery, SecurityCheck } from './Delivery.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { get, post } from '../api/post.js'
 import { checkoutAttemptKey, currentOrderReference, forgetCheckoutAttempt, rememberOrder } from '../api/orders.js'
@@ -5,12 +7,32 @@ import { useCustomer } from '../CustomerSession.jsx'
 import { price, whatsappUrl } from '../store.jsx'
 import { useStorefrontNavigate } from '../navigation.jsx'
 
-function Field({ label, name, multiline, ...props }) {
+function Field({ label, name, multiline, errorMessage, ...props }) {
+  const [invalid, setInvalid] = useState(false)
+  const validation = errorMessage ? {
+    onBlur: event => setInvalid(!event.currentTarget.validity.valid),
+    onInvalid: () => setInvalid(true),
+    onInput: event => {
+      if (name === 'phone') {
+        const input = event.currentTarget
+        const digits = input.value.replace(/\D/g, '').slice(0, 10)
+        if (input.value !== digits) {
+          const cursor = input.value.slice(0, input.selectionStart).replace(/\D/g, '').length
+          input.value = digits
+          input.setSelectionRange(cursor, cursor)
+        }
+      }
+      if (invalid) setInvalid(!event.currentTarget.validity.valid)
+    },
+    'aria-invalid': invalid,
+    'aria-describedby': invalid ? 'checkout-error-' + name : undefined,
+  } : {}
   const Input = multiline ? 'textarea' : 'input'
   return (
     <label className="field field--full">
       <span className="font-medium">{label}</span>
-      <Input name={name} {...props} />
+      <Input type={multiline ? undefined : 'text'} name={name} {...props} {...validation} />
+      {invalid && <small className="checkout-error" id={'checkout-error-' + name} role="alert">{errorMessage}</small>}
     </label>
   )
 }
@@ -79,6 +101,8 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
   const [savedOrder, setSavedOrder] = useState(() => resumeOrder ?? currentOrderReference())
   const [order, setOrder] = useState(null)
   const [message, setMessage] = useState('')
+  const [captcha, setCaptcha] = useState('')
+  const [challenge, resetChallenge] = useState(0)
   const [busy, setBusy] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [detailsUnavailable, setDetailsUnavailable] = useState(false)
@@ -186,7 +210,7 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
 
   async function submit(event) {
     event.preventDefault()
-    if (lock.current) return
+    if (lock.current || !captcha) return
     lock.current = true
     setBusy(true)
     setMessage('')
@@ -196,7 +220,7 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
       await post('/api/checkout/session', {})
       const created = await post('/api/payments/create', {
         items: quote.lines.map(({ skuId, qty }) => ({ skuId, qty })),
-        customer,
+        customer, captcha,
         totalPaise: quote.totalPaise,
         quoteKey: quote.quoteKey,
       }, { 'Idempotency-Key': paymentAttempt.current })
@@ -206,6 +230,8 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
       else release()
     } catch (error) {
       release()
+      setCaptcha('')
+      resetChallenge(n => n + 1)
       handleError(error)
     }
   }
@@ -239,8 +265,8 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
   }
 
   return <section id="checkout" className="checkout-section">
-    <h2 id="delivery-heading" tabIndex={-1}>{orderReference ? 'Payment status' : 'Delivery and payment'}</h2>
     {orderReference ? <>
+      <h2>Payment status</h2>
       <p role="status">{detailsUnavailable
         ? 'Open the order in the browser you used to check out. If you already paid, check your confirmation email or contact support before trying again.'
         : order?.paymentModeChanged ? 'This checkout was started in a different payment mode.' :
@@ -254,19 +280,24 @@ export default function Checkout({ quote, resumeOrder, onStartOver, onQuoteChang
       {(detailsUnavailable || order?.paymentModeChanged || ['expired', 'cancelled'].includes(order?.status)) &&
         <button type="button" className="btn btn--outline" disabled={busy} onClick={startOver}>Return to checkout</button>}
     </> : <>
-      {account ? <p>Order confirmation will be sent to {account.email}.</p> : <p>
-        You can check out as a guest. <button className="link-underline" id="checkout-sign-in" type="button"
-          disabled={busy} aria-haspopup="dialog"
-          onClick={event => openAuth({ checkout: true, trigger: event.currentTarget })}>Sign in or create an account</button>
-      </p>}
+      {account ? <p>Confirmation goes to {account.email}.</p> : createPortal(
+        <button id="checkout-sign-in" type="button" disabled={busy} aria-haspopup="dialog"
+          onClick={event => openAuth({ checkout: true, trigger: event.currentTarget })}>Sign in or register</button>,
+        document.getElementById('checkout-account')
+      )}
       <form className="form-grid" onSubmit={submit}>
-        {!account && <Field label="Email for order confirmation" name="email" type="email" autoComplete="email" required maxLength={254} />}
-        <Field label="Full name" name="name" required minLength={2} autoComplete="name" />
+        {!account && <Field label="Email for order confirmation" name="email" type="email" autoComplete="email" required maxLength={254}
+          pattern="[^@]+@[^@]+\.[^@.]+"
+          errorMessage="Enter a valid email address, like name@example.com." />}
+        <Field label="Full name" name="name" required minLength={2} maxLength={500} autoComplete="name"
+          pattern="(?=.*\p{L}.*\p{L})[\p{L}\p{M} .’'\-]+"
+          errorMessage="Enter your name using at least two letters and no numbers." />
         <Field label="Delivery mobile number" name="phone" type="tel" autoComplete="tel-national" required
-          pattern="[6-9][0-9]{9}" maxLength={10} title="Enter a 10-digit Indian mobile number without +91" />
-        <Field label="Delivery address" name="address" multiline required minLength={10} autoComplete="street-address" />
-        <Field label="Pincode" name="pincode" required pattern="[1-9][0-9]{5}" />
-        <button className="btn btn--gold" disabled={busy}>Pay {price(quote.totalPaise / 100)} with Razorpay</button>
+          pattern="[6-9][0-9]{9}" inputMode="numeric"
+          errorMessage="Enter 10 digits starting with 6, 7, 8 or 9, without +91." />
+        <Delivery />
+        <SecurityCheck key={challenge} onToken={setCaptcha} />
+        <button className="btn btn--gold" disabled={busy || !captcha}>Pay {price(quote.totalPaise / 100)} with Razorpay</button>
       </form>
     </>}
     {message && <p role="alert">{message}</p>}

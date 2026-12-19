@@ -37,7 +37,7 @@ createServer((request, response) => {
   const path = request.url.split('?')[0]
   if (path.startsWith('/api/auth/')) return auth(request, response, path.slice(10))
   if (path.startsWith('/api/admin/')) return admin(pool, request, response, path.slice(11))
-  if (['/api/checkout/session', '/api/payments/create', '/api/payments/verify', '/api/payments/webhook', '/api/orders'].includes(path) || path.startsWith('/api/orders/')) {
+  if (path.startsWith('/api/checkout/') || [ '/api/payments/create', '/api/payments/verify', '/api/payments/webhook', '/api/orders'].includes(path) || path.startsWith('/api/orders/')) {
     return orders(request, response, path)
   }
   if (path === '/api/quote') return serveQuote(pool, request, response)

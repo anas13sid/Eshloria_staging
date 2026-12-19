@@ -73,9 +73,12 @@ export function CheckoutPage() {
   }
 
   return <main className="theme-light" id="main">
-    <section className="page-header"><div className="container"><h1>Checkout</h1></div></section>
     <div className="container checkout-page">
-      <a className="link-underline" id="checkout-back-to-bag" href="/cart">Back to bag</a>
+      <div className="checkout-heading">
+        <h1 id="delivery-heading" tabIndex={-1}>Checkout</h1>
+        <span id="checkout-account" />
+        <a className="link-underline" id="checkout-back-to-bag" href="/cart">Back to bag</a>
+      </div>
       {resumeOrder ? <Checkout resumeOrder={resumeOrder} onStartOver={startOver} />
         : !ready ? <p role="status">Loading your bag…</p> : !count ?
         <div className="cart-empty"><h2>Your bag is empty</h2><a className="btn btn--gold" href="/shop">Start shopping</a></div>

@@ -1,3 +1,4 @@
+import { streetAddress } from './delivery.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { charge, requestSource } from '../auth/rate-limits.js'
 import { checkoutSession } from '../auth/sessions.js'
@@ -8,7 +9,8 @@ import { buildQuote, normalizeItems, publicQuote } from '../quote.js'
 export const sessionRequired = () => new RequestError(401, 'Your checkout session is unavailable.', { code: 'SESSION_REQUIRED' })
 
 function deliveryDetails(customer) {
-  const { name, address, phone, pincode } = customer ?? {}
+  const address = streetAddress(customer)
+  const { name, phone, pincode } = customer ?? {}
   if (typeof phone !== 'string' || !/^[6-9]\d{9}$/.test(phone)) {
     throw new RequestError(400, 'Enter a valid 10-digit Indian delivery mobile number.')
   }

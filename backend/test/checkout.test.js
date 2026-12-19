@@ -18,7 +18,7 @@ const origin = 'http://localhost:5173'
 const secret = 'fixture-webhook-signing-key'
 const checkoutSecret = 'fixture-checkout-signing-key'
 const email = 'manager@example.com'
-const delivery = { name: 'Test shopper', address: '42 Example Road', phone: '9876500000', pincode: '440001' }
+const delivery = { name: 'Test shopper', house: '42', locality: 'Example Road', city: 'Nagpur', postOffice: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', phone: '9876500000', pincode: '440001' }
 const sign = (key, value) => createHmac('sha256', key).update(value).digest('hex')
 
 function call(handler, path, { cookie, data, raw, headers = {}, method = 'POST' } = {}) {
@@ -101,7 +101,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
     getPayment: async id => providerPayments.get(id),
     listPayments: async id => [...providerPayments.values()].filter(payment => payment.order_id === id),
   }
-  const handler = createOrderHandler(db, { gateway, webhookSecret: secret, origin })
+  const handler = createOrderHandler(db, { verify: async () => {}, gateway, webhookSecret: secret, origin })
   const create = (cookie, data, key = randomUUID()) => call(handler, '/api/payments/create', {
     cookie, data, headers: { 'idempotency-key': key },
   })
@@ -139,7 +139,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
       : [second, otherKey, first, alternate.data.receipt]
     assert.equal((await create(winner, input, winnerKey)).data.receipt, reference)
     assert.equal(creates, 1)
-    assert.equal((await create(winner, { ...input, customer: { ...delivery, pincode: '440002' } }, winnerKey)).data.code, 'IDEMPOTENCY_CONFLICT')
+    assert.equal((await create(winner, { ...input, customer: { ...delivery, pincode: '440002', postOffice: 'Nagpur City' } }, winnerKey)).data.code, 'IDEMPOTENCY_CONFLICT')
     assert.deepEqual(await inventory(), { on_hand: 1, reserved: 1 })
     const { receipt, orderId } = (await getOrder(winner, reference)).data
     assert.equal((await getOrder(loser, receipt)).status, 404)
@@ -286,7 +286,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
 
     const liveSecret = 'fixture-live-webhook-secret'
     const liveGateway = { ...gateway, mode: 'live', key: 'rzp_live_fixture' }
-    const live = createOrderHandler(db, { gateway: liveGateway, webhookSecret: liveSecret, origin })
+    const live = createOrderHandler(db, { verify: async () => {}, gateway: liveGateway, webhookSecret: liveSecret, origin })
     const liveCreate = key => call(live, '/api/payments/create', { cookie: first, data: input, headers: { 'idempotency-key': key } })
     assert.equal((await liveCreate(testKey)).data.code, 'IDEMPOTENCY_CONFLICT')
     const otherMode = await call(live, '/api/orders/' + testOrder.receipt, { cookie: first, method: 'GET' })
@@ -397,7 +397,7 @@ test('Razorpay checkout settles persisted PostgreSQL orders', async t => {
       assert.equal(summary.paid, true)
       assert.equal(summary.address, undefined)
       const { data: detail } = await getStaff(orderPath, staffCookie)
-      assert.equal(detail.address, delivery.address)
+      assert.equal(detail.address, '42, Example Road, Nagpur, Nagpur PO, Nagpur district, Maharashtra')
       assert.equal(detail.phone, '+91' + delivery.phone)
       assert.equal(detail.lines[0].unitPrice, summary.total)
       assert.equal(detail.id, undefined)
@@ -510,4 +510,45 @@ test('Razorpay requires an explicit matching Live Mode configuration and sends t
     },
   })
   assert.equal((await gateway.createOrder({ merchant_ref: 'receipt-uuid', total_paise: '4000', currency: 'INR' })).id, 'order_Fixture')
+})
+
+import { locations, streetAddress, verifyCaptcha } from '../src/orders/delivery.js'
+
+test('delivery requires the complete PIN location and street details', () => {
+  for (const key of ['state', 'district', 'postOffice', 'city', 'house', 'locality', 'pincode']) {
+    assert.throws(() => streetAddress({ ...delivery, [key]: '' }))
+  }
+  assert.throws(() => streetAddress({ ...delivery, postOffice: 'Mumbai' }))
+})
+
+test('checkout checks Turnstile response, hostname and action', async t => {
+  const env = { ...process.env }
+  process.env.TURNSTILE_SECRET_KEY = 'mock-secret'
+  process.env.TURNSTILE_SITE_KEY = 'mock-site'
+  t.after(() => {
+    for (const key of ['TURNSTILE_SECRET_KEY', 'TURNSTILE_SITE_KEY']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  const result = { success: true, hostname: 'example.org', action: 'checkout' }
+  t.mock.method(globalThis, 'fetch', async () => Response.json(result))
+  const check = token => verifyCaptcha(token, 'live', 'https://example.org')
+  await assert.rejects(check(''))
+  await check('token')
+  result.hostname = 'other.org'
+  await assert.rejects(check('token'))
+  result.hostname = 'example.org'
+  result.action = 'login'
+  await assert.rejects(check('token'))
+  result.action = 'checkout'
+  result.success = false
+  await assert.rejects(check('token'))
+})
+
+test('PIN directory resolves corrected states and rejects unknown codes', () => {
+  for (const [pin, state] of [['500001', 'Telangana'], ['194101', 'Ladakh'], ['440001', 'Maharashtra']]) {
+    assert.deepEqual([...new Set(locations(pin).map(row => row.state))], [state])
+  }
+  assert.deepEqual(locations('999999'), [])
 })

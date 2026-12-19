@@ -1,3 +1,4 @@
+import { captchaConfig, locations, verifyCaptcha } from './delivery.js'
 import { charge, requestSource } from '../auth/rate-limits.js'
 import { checkoutSession, extendGuestCheckout, newGuestCheckout } from '../auth/sessions.js'
 import { transaction } from '../db/pool.js'
@@ -66,6 +67,7 @@ async function establishCheckoutSession(db, req) {
 
 export function createOrderHandler(db, {
   gateway,
+  verify = verifyCaptcha,
   webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET,
   origin = process.env.AUTH_ORIGIN || (process.env.NODE_ENV !== 'production' ? 'http://localhost:5173' : null),
 } = {}) {
@@ -76,6 +78,15 @@ export function createOrderHandler(db, {
         if (!gateway) throw new RequestError(503, 'Online payments are temporarily unavailable.')
         await acceptWebhook(db, req, webhookSecret, gateway.mode)
         return sendJson(res, 200, { ok: true })
+      }
+
+      if (path === '/api/checkout/config' || path.startsWith('/api/checkout/pin/')) {
+        if (req.method !== 'GET') throw new RequestError(405, 'Use GET.')
+        if (path === '/api/checkout/config') {
+          const { siteKey, demo } = captchaConfig(gateway?.mode)
+          return sendJson(res, 200, { siteKey, demo })
+        }
+        return sendJson(res, 200, { locations: locations(path.split('/').at(-1)) })
       }
 
       if (path === '/api/orders') {
@@ -122,6 +133,7 @@ export function createOrderHandler(db, {
       }
 
       if (path === '/api/payments/create') {
+        await verify(input.captcha, gateway.mode, origin)
         const { order, fresh } = await prepareOrder(db, req, input, gateway.mode)
         if (!fresh) return replyWithOrder(res, await orderDetails(db, 'id', order.id), gateway)
         try {
